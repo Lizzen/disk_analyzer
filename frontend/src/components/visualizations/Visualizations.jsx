@@ -1,5 +1,5 @@
 import React, { useState, useMemo, memo, useRef, useEffect } from "react";
-import { fmtSize, fmtNum } from "../../utils/helpers";
+import { fmtSize, fmtNum } from "../../utils/formatters";
 import { CAT_COLORS } from "../../utils/constants";
 const NOW_MS = Date.now();
 function mtimeBucket(mtime) {
@@ -266,4 +266,4 @@ const HorizontalBarChart = memo(function HorizontalBarChart({ folders, C, topN =
   );
 });
 
-export { mtimeBucket, squarify, Treemap, Timeline, HorizontalBarChart };
+export { Treemap, Timeline, HorizontalBarChart };

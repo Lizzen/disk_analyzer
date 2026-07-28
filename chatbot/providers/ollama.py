@@ -1,75 +1,135 @@
-"""
-Proveedor Ollama — modelos locales, sin internet, sin límites, totalmente privado.
-Requiere instalar Ollama: https://ollama.com/download
-Modelos recomendados: llama3.2 (3B, rápido), phi3 (3.8B), mistral (7B)
+"""Proveedor Ollama usando directamente su API HTTP local.
 
-Instalar el cliente Python: pip install ollama
-Instalar un modelo: ollama pull llama3.2
+No requiere el paquete Python ``ollama``. Ollama debe estar ejecutándose y
+tener al menos un modelo descargado, por ejemplo ``ollama pull llama3.2``.
 """
 
 from __future__ import annotations
-from typing import Callable
+
+import json
+from typing import Any, Callable
+
+import httpx
 
 from .base import AIProvider, Message, ProviderInfo
-from chatbot.config import get_key
+from .local_http import (
+    ollama_url,
+    response_error,
+    to_ollama_messages,
+)
+
 
 _DEFAULT_MODEL = "llama3.2"
-_OLLAMA_URL    = "http://localhost:11434"
-
-_INFO = ProviderInfo(
-    id="ollama",
-    name="Ollama (Local)",
-    model=_DEFAULT_MODEL,
-    free_tier=True,
-    requires_key=False,
-    description="Modelo local · completamente privado · sin internet · requiere Ollama instalado",
-    color="#4ecdc4",
-)
+_DISCOVERY_TIMEOUT = 3.0
 
 
 class OllamaProvider(AIProvider):
 
-    def __init__(self, model: str = _DEFAULT_MODEL):
-        self._model = model
+    def __init__(self, model: str = _DEFAULT_MODEL, base_url: str | None = None):
+        self._model = (model or "").strip()
+        self._base_url = (base_url or ollama_url()).rstrip("/")
 
     @property
     def info(self) -> ProviderInfo:
+        model = self._model or "auto"
         return ProviderInfo(
             id="ollama",
-            name=f"Ollama ({self._model})",
-            model=self._model,
+            name=f"Ollama ({model})",
+            model=model,
             free_tier=True,
             requires_key=False,
-            description=f"Modelo local '{self._model}' · privado · sin internet",
+            description=f"Modelo local '{model}' · privado · sin internet",
             color="#4ecdc4",
+        )
+
+    def _fetch_models(self) -> list[str]:
+        try:
+            with httpx.Client(timeout=_DISCOVERY_TIMEOUT) as client:
+                response = client.get(f"{self._base_url}/api/tags")
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"No se puede conectar con Ollama en {self._base_url}. "
+                "Abre Ollama o ejecuta `ollama serve`."
+            ) from exc
+
+        if response.status_code >= 400:
+            raise response_error(response, "Ollama")
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError("Ollama devolvió una respuesta no válida al listar modelos.") from exc
+
+        models = []
+        for item in payload.get("models", []) if isinstance(payload, dict) else []:
+            if isinstance(item, dict):
+                name = item.get("name") or item.get("model")
+                if name:
+                    models.append(str(name))
+        return models
+
+    def available_models(self) -> list[str]:
+        """Lista los modelos instalados en el servidor Ollama local."""
+        try:
+            return self.list_models()
+        except Exception:
+            return []
+
+    def list_models(self) -> list[str]:
+        """Lista modelos y conserva el error de conexión para la API/UI."""
+        return self._fetch_models()
+
+    def _resolve_model(self, models: list[str]) -> str:
+        requested = self._model.strip()
+        if requested:
+            if requested in models:
+                return requested
+            # Ollama suele devolver ``modelo:latest`` aunque el usuario haya
+            # escrito simplemente ``modelo``.
+            tagged = next((m for m in models if m.startswith(f"{requested}:")), None)
+            if tagged:
+                return tagged
+            raise RuntimeError(
+                f"El modelo Ollama '{requested}' no está instalado. "
+                f"Modelos disponibles: {', '.join(models) or 'ninguno'}."
+            )
+        if models:
+            return models[0]
+        raise RuntimeError(
+            "Ollama está activo, pero no hay modelos instalados. "
+            "Ejecuta `ollama pull llama3.2` y vuelve a detectar."
         )
 
     def is_available(self) -> tuple[bool, str]:
         try:
-            import ollama  # noqa: F401
-        except ImportError:
-            return False, "Instala ollama:  pip install ollama"
-        # Comprobar que el servidor está corriendo
-        try:
-            import ollama as _ol
-            _ol.list()
-        except Exception:
-            return False, (
-                "Ollama no está corriendo. Abre Ollama o ejecuta:\n"
-                "  ollama serve\n"
-                f"Luego instala un modelo:\n"
-                f"  ollama pull {self._model}"
-            )
-        return True, ""
+            models = self._fetch_models()
+            self._resolve_model(models)
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)
 
-    def available_models(self) -> list[str]:
-        """Lista los modelos instalados localmente."""
-        try:
-            import ollama
-            resp = ollama.list()
-            return [m.model for m in resp.models]
-        except Exception:
-            return []
+    @staticmethod
+    def _stream_text(response: Any, on_chunk: Callable[[str], None] | None) -> str:
+        full: list[str] = []
+        for raw_line in response.iter_lines():
+            if isinstance(raw_line, bytes):
+                raw_line = raw_line.decode("utf-8", errors="replace")
+            line = str(raw_line).strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = payload.get("message") or {}
+            text = message.get("content", "") if isinstance(message, dict) else ""
+            # Algunas versiones/compatibilidad de Ollama usan `response`.
+            text = text or payload.get("response", "")
+            if text:
+                full.append(str(text))
+                if on_chunk:
+                    on_chunk(str(text))
+        return "".join(full)
 
     def send(
         self,
@@ -78,46 +138,44 @@ class OllamaProvider(AIProvider):
         temperature: float = 0.7,
         max_tokens: int = 1024,
     ) -> str:
-        import ollama
+        try:
+            model = self._resolve_model(self._fetch_models())
+        except Exception as exc:
+            if isinstance(exc, RuntimeError):
+                raise
+            raise RuntimeError(f"Ollama no está disponible: {exc}") from exc
 
-        # Convertir mensajes multipart (imagen) al formato Ollama:
-        # {"role":..., "content": str, "images": [<base64>]}
-        api_msgs = []
-        for m in messages:
-            if isinstance(m.content, list):
-                text_parts = [p["text"] for p in m.content if p.get("type") == "text"]
-                img_parts  = [p["image_url"]["url"].split(",", 1)[-1]
-                               for p in m.content
-                               if p.get("type") == "image_url" and "image_url" in p]
-                # Formato Anthropic-style también soportado
-                if not img_parts:
-                    img_parts = [p["source"]["data"]
-                                 for p in m.content
-                                 if p.get("type") == "image" and "source" in p]
-                entry: dict = {"role": m.role, "content": " ".join(text_parts)}
-                if img_parts:
-                    entry["images"] = img_parts
-                api_msgs.append(entry)
-            else:
-                api_msgs.append({"role": m.role, "content": m.content})
-
-        opts = {"temperature": temperature, "num_predict": max_tokens}
+        payload = {
+            "model": model,
+            "messages": to_ollama_messages(messages),
+            "stream": bool(on_chunk),
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+            },
+        }
 
         try:
             if on_chunk:
-                stream = ollama.chat(
-                    model=self._model, messages=api_msgs,
-                    stream=True, options=opts,
-                )
-                full = []
-                for chunk in stream:
-                    text = chunk["message"]["content"]
-                    if text:
-                        full.append(text)
-                        on_chunk(text)
-                return "".join(full)
-            else:
-                resp = ollama.chat(model=self._model, messages=api_msgs, options=opts)
-                return resp["message"]["content"]
+                timeout = httpx.Timeout(connect=5.0, read=None, write=15.0, pool=5.0)
+                with httpx.Client(timeout=timeout) as client:
+                    with client.stream("POST", f"{self._base_url}/api/chat", json=payload) as response:
+                        if response.status_code >= 400:
+                            raise response_error(response, "Ollama")
+                        return self._stream_text(response, on_chunk)
+
+            with httpx.Client(timeout=httpx.Timeout(connect=5.0, read=None, write=15.0, pool=5.0)) as client:
+                response = client.post(f"{self._base_url}/api/chat", json=payload)
+            if response.status_code >= 400:
+                raise response_error(response, "Ollama")
+            data = response.json()
+            message = data.get("message") or {}
+            return str(message.get("content", "") if isinstance(message, dict) else "")
+        except RuntimeError:
+            raise
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Error de conexión con Ollama en {self._base_url}: {exc}"
+            ) from exc
         except Exception as exc:
-            raise RuntimeError(f"Ollama error: {exc}") from exc
+            raise RuntimeError(f"Error de Ollama: {exc}") from exc

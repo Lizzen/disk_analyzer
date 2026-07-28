@@ -267,6 +267,7 @@ export const PROVIDERS = [
   { id: "groq",   label: "Groq (Llama)"  },
   { id: "claude", label: "Claude"        },
   { id: "ollama", label: "Ollama Local"  },
+  { id: "lmstudio", label: "LM Studio Local" },
 ];
 
 // Modelos con metadatos completos

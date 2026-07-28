@@ -1,6 +1,6 @@
-import React, { useState, useEffect, memo, useMemo } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Trash2, AlertTriangle, ShieldAlert, Folder, ExternalLink, X, PlusSquare, Loader2, CheckCircle2, Bell, MessageSquare } from "lucide-react";
-import { fmtSize, fmtNum } from "../../utils/helpers";
+import { fmtSize, fmtNum } from "../../utils/formatters";
 import { API } from "../../utils/constants";
 // ── TempCleanerModal ───────────────────────────────────────────────────────────
 

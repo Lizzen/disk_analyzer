@@ -6,7 +6,9 @@ import threading
 import os
 import sys
 import time
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import uuid
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -17,7 +19,9 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # ── Logging ───────────────────────────────────────────────────────────────────
-_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modern_debug.log")
+_LOG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DiskAnalyzer" / "logs"
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
+_LOG_FILE = str(_LOG_DIR / "disk_analyzer.log")
 logging.basicConfig(
     level=logging.DEBUG,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -32,8 +36,11 @@ log.info("API STARTED — pid=%d", os.getpid())
 
 from core.scanner import DiskScanner
 from core.models import ScanResult, FileEntry, FolderNode
+from core.scan_store import ScanStore
+from chatbot.providers.registry import LOCAL_PROVIDER_IDS, PROVIDER_IDS, create_provider
 
 app = FastAPI()
+APP_VERSION = "1.0.1"
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,11 +54,23 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
+
+@app.get("/api/health")
+def health():
+    """Estado mínimo para smoke tests y supervisión del ejecutable."""
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "frozen": bool(getattr(sys, "frozen", False)),
+    }
+
 # ── Estado global ──────────────────────────────────────────────────────────────
 
 current_scan_thread:  Optional[threading.Thread] = None
 current_cancel_event: Optional[threading.Event]  = None
 last_scan_result:     Optional[ScanResult]        = None   # persiste el último scan
+current_scan_store:   Optional[ScanStore]         = None
+current_scan_id:      str                         = ""
 
 # Máximo de entradas de archivo guardadas en last_scan_result para el contexto del chat.
 # No afecta al streaming al frontend (que recibe todos los archivos en tiempo real).
@@ -60,12 +79,12 @@ _MAX_RESULT_FILES = 50_000
 
 # ── Modelos ────────────────────────────────────────────────────────────────────
 
-_VALID_PROVIDERS = {"gemini", "groq", "claude", "ollama"}
+_VALID_PROVIDERS = set(PROVIDER_IDS)
 
 
 class ChatRequest(BaseModel):
     message:       str           = Field(..., min_length=1, max_length=8000)
-    provider:      str           = Field("gemini", pattern=r"^(gemini|groq|claude|ollama)$")
+    provider:      str           = Field("gemini", pattern=r"^(gemini|groq|claude|ollama|lmstudio)$")
     selected_path: str           = Field("", max_length=1000)
     history:       list[dict]    = Field(default_factory=list, max_length=40)
     temperature:   float         = Field(0.7, ge=0.0, le=2.0)
@@ -79,31 +98,19 @@ class ConfigRequest(BaseModel):
     GEMINI_API_KEY:    Optional[str] = Field(None, max_length=500)
     ANTHROPIC_API_KEY: Optional[str] = Field(None, max_length=500)
     GROQ_API_KEY:      Optional[str] = Field(None, max_length=500)
-    DEFAULT_PROVIDER:  Optional[str] = Field(None, pattern=r"^(gemini|groq|claude|ollama)?$")
+    DEFAULT_PROVIDER:  Optional[str] = Field(None, pattern=r"^(gemini|groq|claude|ollama|lmstudio)?$")
     GEMINI_MODEL:      Optional[str] = Field(None, max_length=100)
     GROQ_MODEL:        Optional[str] = Field(None, max_length=100)
     CLAUDE_MODEL:      Optional[str] = Field(None, max_length=100)
     OLLAMA_MODEL:      Optional[str] = Field(None, max_length=100)
+    LM_STUDIO_MODEL:   Optional[str] = Field(None, max_length=200)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _get_provider(provider_id: str):
     """Instancia el provider solicitado."""
-    from chatbot.providers.gemini import GeminiProvider
-    from chatbot.providers.groq_p import GroqProvider
-    from chatbot.providers.claude import ClaudeProvider
-    from chatbot.providers.ollama import OllamaProvider
-    from chatbot import config as cfg
-
-    mapping = {
-        "gemini": GeminiProvider,
-        "groq":   GroqProvider,
-        "claude": ClaudeProvider,
-        "ollama": lambda: OllamaProvider(cfg.OLLAMA_MODEL),
-    }
-    factory = mapping.get(provider_id, GeminiProvider)
-    return factory() if not callable(factory()) else factory()
+    return create_provider(provider_id)
 
 
 def _build_scan_result_from_ws_data(data: dict) -> ScanResult:
@@ -114,9 +121,30 @@ def _build_scan_result_from_ws_data(data: dict) -> ScanResult:
     return last_scan_result or ScanResult(root_path="")
 
 
-def run_scanner(path: str, q: queue.Queue, cancel_event: threading.Event):
+class ScanMessageQueue(queue.Queue):
+    """Cola acotada que libera al productor cuando el escaneo se cancela."""
+
+    def __init__(self, cancel_event: threading.Event, maxsize: int = 128):
+        super().__init__(maxsize=maxsize)
+        self._cancel_event = cancel_event
+
+    def put(self, item, block=True, timeout=None):
+        while not self._cancel_event.is_set():
+            try:
+                return super().put(item, block=True, timeout=0.2)
+            except queue.Full:
+                continue
+        return None
+
+
+def run_scanner(
+    path: str,
+    q: queue.Queue,
+    cancel_event: threading.Event,
+    scan_id: str,
+):
     log.info("SCANNER THREAD START  path=%s", path)
-    scanner = DiskScanner(q, cancel_event)
+    scanner = DiskScanner(q, cancel_event, scan_id=scan_id)
     try:
         scanner.scan(path)
         log.info("SCANNER THREAD DONE  path=%s  queue_size=%d", path, q.qsize())
@@ -138,6 +166,7 @@ def _is_loopback_origin(origin: str) -> bool:
 @app.websocket("/ws/scan")
 async def scan_socket(websocket: WebSocket):
     global current_scan_thread, current_cancel_event, last_scan_result
+    global current_scan_store, current_scan_id
 
     origin = websocket.headers.get("origin", "")
     if not _is_loopback_origin(origin):
@@ -177,18 +206,33 @@ async def scan_socket(websocket: WebSocket):
                 if current_scan_thread:
                     current_scan_thread.join(timeout=1.0)
 
-                last_scan_result = ScanResult(root_path=path)
+                if current_scan_store:
+                    current_scan_store.close(delete=True)
 
-                q = queue.Queue()
+                scan_id = uuid.uuid4().hex
+                last_scan_result = ScanResult(root_path=path)
+                current_scan_id = scan_id
+                current_scan_store = ScanStore(scan_id, path)
+
                 current_cancel_event = threading.Event()
+                q = ScanMessageQueue(current_cancel_event)
                 current_scan_thread = threading.Thread(
                     target=run_scanner,
-                    args=(path, q, current_cancel_event),
+                    args=(path, q, current_cancel_event, scan_id),
                     daemon=True,
                 )
                 current_scan_thread.start()
                 log.info("WS scanner thread started  path=%s", path)
-                asyncio.create_task(flush_queue_to_ws(q, websocket, current_cancel_event))
+                asyncio.create_task(
+                    flush_queue_to_ws(
+                        q,
+                        websocket,
+                        current_cancel_event,
+                        current_scan_thread,
+                        last_scan_result,
+                        current_scan_store,
+                    )
+                )
 
             elif command == "cancel":
                 log.info("WS cancel received")
@@ -217,8 +261,17 @@ def _sanitize_msg(m: dict) -> dict:
     return {**m, "duplicates": safe_dups}
 
 
-async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: threading.Event):
-    global last_scan_result
+async def flush_queue_to_ws(
+    q: queue.Queue,
+    websocket: WebSocket,
+    cancel_event: threading.Event,
+    scan_thread: threading.Thread | None = None,
+    scan_result: ScanResult | None = None,
+    scan_store: ScanStore | None = None,
+):
+    # Parámetros opcionales para conservar compatibilidad con pruebas y llamadas antiguas.
+    scan_result = scan_result or last_scan_result
+    scan_store = scan_store or current_scan_store
     msgs_sent   = 0
     files_sent  = 0
     t_start     = time.time()
@@ -234,10 +287,10 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                 if now - last_log >= 5:
                     log.debug("FLUSH alive  msgs_sent=%d  files_sent=%d  elapsed=%.1fs  queue_empty=True  scanner_alive=%s",
                               msgs_sent, files_sent, now - t_start,
-                              current_scan_thread.is_alive() if current_scan_thread else "N/A")
+                              scan_thread.is_alive() if scan_thread else "N/A")
                     last_log = now
                 # Si el scanner terminó y la queue está vacía, salimos
-                if current_scan_thread and not current_scan_thread.is_alive():
+                if scan_thread and not scan_thread.is_alive():
                     log.warning("FLUSH scanner thread dead but no 'done' msg — queue empty, exiting flush")
                     break
                 await asyncio.sleep(0.05)
@@ -251,7 +304,7 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                 types_in_batch = [m.get("type") for m in msgs]
                 log.debug("FLUSH batch=%d  types=%s", len(msgs), types_in_batch)
 
-                if last_scan_result is not None:
+                if scan_result is not None:
                     for m in msgs:
                         t = m.get("type")
                         if t == "folder":
@@ -259,11 +312,11 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                             parent = m.get("parent", "")
                             size   = m.get("size", 0)
                             fc     = m.get("file_count", 0)
-                            if path in last_scan_result.folders:
-                                last_scan_result.folders[path].size       += size
-                                last_scan_result.folders[path].file_count += fc
+                            if path in scan_result.folders:
+                                scan_result.folders[path].size       += size
+                                scan_result.folders[path].file_count += fc
                             else:
-                                last_scan_result.folders[path] = FolderNode(
+                                scan_result.folders[path] = FolderNode(
                                     path=path,
                                     name=os.path.basename(path) or path,
                                     size=size,
@@ -273,24 +326,27 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                         elif t == "file_batch":
                             batch_entries = m.get("entries", [])
                             files_sent += len(batch_entries)
-                            # Store raw dicts — avoids 100k Pydantic object constructions.
-                            # Limit to _MAX_RESULT_FILES keeping the largest files (useful for chat context).
-                            remaining = _MAX_RESULT_FILES - len(last_scan_result.files)
-                            if remaining > 0:
-                                last_scan_result.files.extend(batch_entries[:remaining])
+                            if scan_store:
+                                scan_store.add_files(batch_entries)
                         elif t == "heavy_folder":
-                            last_scan_result.heavy_folders.append({
+                            scan_result.heavy_folders.append({
                                 "path":   m.get("path", ""),
                                 "name":   m.get("name", ""),
                                 "parent": m.get("parent", ""),
                                 "size":   m.get("size", 0),
                             })
                         elif t == "done":
-                            last_scan_result.total_bytes = m.get("total_bytes", 0)
-                            last_scan_result.elapsed     = m.get("elapsed", 0.0)
-                            last_scan_result.duplicates  = m.get("duplicates", {})
+                            scan_result.total_bytes = m.get("total_bytes", 0)
+                            scan_result.elapsed     = m.get("elapsed", 0.0)
+                            scan_result.duplicates  = m.get("duplicates", {})
+                            if scan_store:
+                                scan_result.files = scan_store.query(
+                                    limit=_MAX_RESULT_FILES,
+                                    sort="size",
+                                    order="desc",
+                                )["files"]
                             log.info("FLUSH got 'done'  total_bytes=%d  elapsed=%.2fs  files_sent=%d",
-                                     last_scan_result.total_bytes, last_scan_result.elapsed, files_sent)
+                                     scan_result.total_bytes, scan_result.elapsed, files_sent)
 
                 safe_msgs = [_sanitize_msg(m) for m in msgs]
                 await websocket.send_json(safe_msgs)
@@ -301,7 +357,11 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                         log.info("FLUSH complete  total_msgs=%d  files=%d  elapsed=%.1fs",
                                  msgs_sent, files_sent, time.time() - t_start)
                         return
-                    if msg.get("type") == "error" and msg.get("path") == last_scan_result.root_path:
+                    if (
+                        msg.get("type") == "error"
+                        and scan_result is not None
+                        and msg.get("path") == scan_result.root_path
+                    ):
                         log.error("FLUSH root error: %s", msg.get("msg"))
                         return
 
@@ -326,21 +386,7 @@ async def chat(req: ChatRequest):
     # Seleccionar provider
     pid = req.provider or cfg.DEFAULT_PROVIDER
     try:
-        if pid == "gemini":
-            from chatbot.providers.gemini import GeminiProvider
-            provider = GeminiProvider()
-        elif pid == "groq":
-            from chatbot.providers.groq_p import GroqProvider
-            provider = GroqProvider()
-        elif pid == "claude":
-            from chatbot.providers.claude import ClaudeProvider
-            provider = ClaudeProvider()
-        elif pid == "ollama":
-            from chatbot.providers.ollama import OllamaProvider
-            provider = OllamaProvider(cfg.OLLAMA_MODEL)
-        else:
-            from chatbot.providers.gemini import GeminiProvider
-            provider = GeminiProvider()
+        provider = _get_provider(pid)
     except Exception as e:
         log.exception("chat: provider init failed")
         async def _err():
@@ -394,7 +440,8 @@ async def chat(req: ChatRequest):
                           temperature=req.temperature, max_tokens=req.max_tokens)
         except Exception as e:
             log.exception("chat: streaming thread error")
-            loop.call_soon_threadsafe(chunk_queue.put_nowait, {"error": "Error al generar respuesta."})
+            error = (str(e) or "Error al generar respuesta.") if pid in {"ollama", "lmstudio"} else "Error al generar respuesta."
+            loop.call_soon_threadsafe(chunk_queue.put_nowait, {"error": error})
         finally:
             loop.call_soon_threadsafe(chunk_queue.put_nowait, None)  # sentinel
 
@@ -430,6 +477,7 @@ def get_config():
         "GROQ_MODEL":        saved.get("GROQ_MODEL", "llama-3.1-70b-versatile"),
         "CLAUDE_MODEL":      saved.get("CLAUDE_MODEL", "claude-haiku-4-5-20251001"),
         "OLLAMA_MODEL":      saved.get("OLLAMA_MODEL", "llama3.2"),
+        "LM_STUDIO_MODEL":   saved.get("LM_STUDIO_MODEL", ""),
     }
 
 
@@ -449,6 +497,7 @@ def save_config(req: ConfigRequest):
         groq_model=req.GROQ_MODEL      or "",
         claude_model=req.CLAUDE_MODEL  or "",
         ollama_model=req.OLLAMA_MODEL  or "",
+        lm_studio_model=req.LM_STUDIO_MODEL or "",
     )
     return {"ok": True}
 
@@ -457,45 +506,48 @@ def save_config(req: ConfigRequest):
 def providers_status():
     """Devuelve el estado de disponibilidad de cada provider."""
     from chatbot.config import all_providers_status
+    from chatbot.providers.local_http import local_error_code
+
     status = all_providers_status()
-    return {pid: {"available": ok, "reason": msg} for pid, (ok, msg) in status.items()}
+    result = {}
+    for pid, (ok, msg) in status.items():
+        item = {"available": ok, "reason": msg}
+        if not ok and pid in LOCAL_PROVIDER_IDS:
+            item["error_code"] = local_error_code(RuntimeError(msg))
+        result[pid] = item
+    return result
 
 
 class TestProviderRequest(BaseModel):
     provider: str = Field(
         ...,
-        pattern="^(gemini|groq|claude|ollama)$",
+        pattern="^(gemini|groq|claude|ollama|lmstudio)$",
         max_length=20,
-        description="Proveedor a probar: gemini, groq, claude u ollama.",
+        description="Proveedor a probar: gemini, groq, claude, ollama o lmstudio.",
     )
 
 
 @app.post("/api/providers/test")
 def test_provider(body: TestProviderRequest):
     """Hace una llamada real mínima al proveedor y devuelve la respuesta."""
-    from chatbot.providers.gemini import GeminiProvider
-    from chatbot.providers.claude import ClaudeProvider
-    from chatbot.providers.groq_p import GroqProvider
-    from chatbot.providers.ollama import OllamaProvider
     from chatbot.providers.base   import Message
-    from chatbot import config as cfg
 
-    providers_map = {
-        "gemini": GeminiProvider,
-        "claude": ClaudeProvider,
-        "groq":   GroqProvider,
-        "ollama": lambda: OllamaProvider(cfg.OLLAMA_MODEL),
-    }
-
-    if body.provider not in providers_map:
+    if body.provider not in _VALID_PROVIDERS:
         return {"ok": False, "response": "", "error": f"Proveedor desconocido: {body.provider}"}
 
-    factory = providers_map[body.provider]
-    p = factory() if callable(factory) else factory
+    try:
+        p = _get_provider(body.provider)
+    except Exception as exc:
+        return {"ok": False, "response": "", "error": str(exc)}
 
     ok, reason = p.is_available()
     if not ok:
-        return {"ok": False, "response": "", "error": reason}
+        payload = {"ok": False, "response": "", "error": reason}
+        if body.provider in LOCAL_PROVIDER_IDS:
+            from chatbot.providers.local_http import local_error_code
+
+            payload["error_code"] = local_error_code(RuntimeError(reason))
+        return payload
 
     try:
         reply = p.send(
@@ -505,7 +557,12 @@ def test_provider(body: TestProviderRequest):
         )
         return {"ok": True, "response": reply.strip(), "error": ""}
     except Exception as exc:
-        return {"ok": False, "response": "", "error": str(exc)}
+        payload = {"ok": False, "response": "", "error": str(exc)}
+        if body.provider in LOCAL_PROVIDER_IDS:
+            from chatbot.providers.local_http import local_error_code
+
+            payload["error_code"] = local_error_code(exc)
+        return payload
 
 
 @app.get("/api/ollama/models")
@@ -513,11 +570,37 @@ def ollama_models():
     """Lista los modelos Ollama instalados localmente."""
     try:
         from chatbot.providers.ollama import OllamaProvider
-        models = OllamaProvider().available_models()
-        return {"models": models, "ok": True}
+        provider = OllamaProvider()
+        return {"models": provider.list_models(), "ok": True}
     except Exception as e:
         log.warning("ollama_models error: %s", e)
-        return {"models": [], "ok": False, "error": "No se pudo conectar con Ollama"}
+        from chatbot.providers.local_http import local_error_code
+
+        return {
+            "models": [],
+            "ok": False,
+            "error": str(e),
+            "error_code": local_error_code(e),
+        }
+
+
+@app.get("/api/lmstudio/models")
+def lmstudio_models():
+    """Lista los modelos expuestos por el servidor local de LM Studio."""
+    try:
+        from chatbot.providers.lmstudio import LMStudioProvider
+        provider = LMStudioProvider()
+        return {"models": provider.list_models(), "ok": True}
+    except Exception as e:
+        log.warning("lmstudio_models error: %s", e)
+        from chatbot.providers.local_http import local_error_code
+
+        return {
+            "models": [],
+            "ok": False,
+            "error": str(e),
+            "error_code": local_error_code(e),
+        }
 
 
 def _validate_file_path(path: str) -> tuple[bool, str]:
@@ -636,6 +719,37 @@ def get_disk_info(path: str = "C:/"):
 
 # ── Exportación ────────────────────────────────────────────────────────────────
 
+@app.get("/api/scans/{scan_id}/files")
+def scan_files(
+    scan_id: str,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
+    query: str = Query("", max_length=300),
+    category: str = Query("", max_length=100),
+    cache: Optional[bool] = None,
+    parent: str = Query("", max_length=1000),
+    min_size: int = Query(0, ge=0),
+    accessed_before: int = Query(0, ge=0),
+    sort: str = Query("size", pattern=r"^(name|size|mtime|atime|category|extension|path)$"),
+    order: str = Query("desc", pattern=r"^(asc|desc)$"),
+):
+    """Consulta paginada del índice completo del escaneo activo."""
+    if not current_scan_store or scan_id != current_scan_id:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado")
+    return current_scan_store.query(
+        offset=offset,
+        limit=limit,
+        query=query,
+        category=category,
+        cache=cache,
+        parent=parent,
+        min_size=min_size,
+        accessed_before=accessed_before,
+        sort=sort,
+        order=order,
+    )
+
+
 class ExportRequest(BaseModel):
     format: str  = Field("csv", pattern=r"^(csv|json|html)$")
     limit:  int  = Field(1000, ge=1, le=100000)
@@ -659,13 +773,28 @@ def export_scan(req: ExportRequest):
     import io, csv, html as _html
     from datetime import datetime
 
-    if last_scan_result is None or not last_scan_result.files:
+    if last_scan_result is None:
         return Response(status_code=204)
 
     def _get(f, key, default=""):
         return f[key] if isinstance(f, dict) else getattr(f, key, default)
 
-    files = sorted(last_scan_result.files, key=lambda f: _get(f, "size", 0), reverse=True)[:req.limit]
+    if current_scan_store and current_scan_store.count():
+        files = current_scan_store.query(
+            limit=req.limit,
+            sort="size",
+            order="desc",
+        )["files"]
+        indexed_file_count = current_scan_store.count()
+    else:
+        files = sorted(
+            last_scan_result.files,
+            key=lambda f: _get(f, "size", 0),
+            reverse=True,
+        )[:req.limit]
+        indexed_file_count = len(last_scan_result.files)
+    if not files:
+        return Response(status_code=204)
     rows = [
         {
             "name":      _get(f, "name"),
@@ -777,7 +906,7 @@ def export_scan(req: ExportRequest):
 <h1>📊 Disk Analyzer Report</h1>
 <div class="meta">
   Ruta: <strong style="color:#c4b5fd">{root_esc}</strong> &nbsp;·&nbsp;
-  {len(last_scan_result.files):,} archivos &nbsp;·&nbsp;
+  {indexed_file_count:,} archivos &nbsp;·&nbsp;
   {_fmt_size_py(last_scan_result.total_bytes)} totales &nbsp;·&nbsp;
   Generado: {now_str}
 </div>
@@ -820,10 +949,25 @@ def export_scan(req: ExportRequest):
 @app.get("/api/risks")
 def get_risks():
     """Analiza el último escaneo y devuelve alertas de riesgo proactivas."""
-    if last_scan_result is None or not last_scan_result.files:
+    if last_scan_result is None:
         return {"alerts": []}
     from core.risk_detector import detect_risks
-    alerts = detect_risks(last_scan_result)
+    if current_scan_store and current_scan_store.count():
+        risk_scan = ScanResult(
+            root_path=last_scan_result.root_path,
+            total_bytes=last_scan_result.total_bytes,
+            folders=last_scan_result.folders,
+            files=current_scan_store.all_files(),
+            categories=last_scan_result.categories,
+            duplicates=last_scan_result.duplicates,
+            elapsed=last_scan_result.elapsed,
+            heavy_folders=last_scan_result.heavy_folders,
+        )
+    else:
+        risk_scan = last_scan_result
+    if not risk_scan.files:
+        return {"alerts": []}
+    alerts = detect_risks(risk_scan)
     return {"alerts": alerts}
 
 

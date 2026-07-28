@@ -34,6 +34,7 @@ logs/
 build/
 #dist/
 *.spec
+!disk_analyzer.spec
 
 # Scripts de debug/fix de un solo uso (nunca commitear)
 check*.js
@@ -50,3 +51,4 @@ modern_debug.log
 # Dependencias Node
 node_modules/
 package-lock.json
+!frontend/package-lock.json

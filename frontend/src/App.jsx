@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
   Play, Square, FolderOpen, HardDrive, Search,
   MessageSquare, X, Send, Bot, User, Loader2,
@@ -13,22 +13,37 @@ import {
   Monitor, MemoryStick, Thermometer, Timer, RotateCw, Battery, PenLine, Disc, Activity,
   CheckCircle, HelpCircle
 } from "lucide-react";
-import mermaid from "mermaid";
-
 import { 
   API, APP_VERSION, CHAT_HISTORY_KEY, CHAT_MAX_PERSIST, CHAT_MAX_MEMORY, FAVORITES_KEY, SCAN_HISTORY_KEY, SCAN_HISTORY_MAX,
   CAT_COLORS, CAT_ICONS, PROVIDERS, THEMES, CATEGORIES, 
   WIN_PATH_RE, _savedTheme, SIZE_FILTERS 
 } from "./utils/constants";
-import { fmtSize, fmtNum, MiniBar, SortIcon } from "./utils/helpers";
-import { MermaidLightbox, ensureMermaid, MermaidDiagram, CodeBlock, ChatMarkdown, TypingDots, ChatActionBar } from "./components/chat/ChatMarkdown";
-import { FileTableVirtual, FileRow } from "./components/files/FileTableVirtual";
-import { mtimeBucket, squarify, Treemap, Timeline, HorizontalBarChart } from "./components/visualizations/Visualizations";
+import { fmtSize, fmtNum } from "./utils/formatters";
+import { MiniBar, SortIcon } from "./utils/helpers";
+import { ChatMarkdown, TypingDots, ChatActionBar } from "./components/chat/ChatMarkdown";
+import { FileTableVirtual } from "./components/files/FileTableVirtual";
+import { Treemap, Timeline, HorizontalBarChart } from "./components/visualizations/Visualizations";
 import { SettingsModal } from './components/modals/SettingsModal';
 import { TempCleanerModal, RiskAlertsPanel, RISK_ICONS, RISK_COLORS } from "./components/modals/TempAndRiskModals";
-import { _toastListeners, _emitToast, _nextToastId, useToast, ToastContainer } from "./components/ui/Toast";
+import { ToastContainer } from "./components/ui/Toast";
+import { emitToast, nextToastId } from "./components/ui/toastBus";
 import { FolderCompareModal, ScanHistoryModal, SysInfoModal } from "./components/modals/OtherModals";
 
+const ACCEPTED_MIME = ["image/png", "image/jpeg", "image/webp"];
+const SCAN_PREVIEW_LIMIT = 5000;
+const SCAN_PAGE_LIMIT = 1000;
+const LOCAL_ERROR_HINTS = {
+  timeout: "El servidor tardó demasiado en responder.",
+  service_unavailable: "Inicia el servidor local y vuelve a detectar modelos.",
+  model_not_found: "Carga o descarga el modelo configurado.",
+  invalid_response: "Comprueba que la URL apunte a la API correcta.",
+};
+
+function localModelError(service, payload, fallback = "") {
+  const detail = payload?.error || fallback || "No se pudieron consultar los modelos.";
+  const hint = LOCAL_ERROR_HINTS[payload?.error_code];
+  return `${service}: ${detail}${hint ? ` ${hint}` : ""}`;
+}
 
 export default function App() {
 
@@ -45,11 +60,18 @@ export default function App() {
   const [statusMsg, setStatusMsg]   = useState("Listo — selecciona una carpeta y pulsa Escanear");
   const [statusStats, setStatusStats] = useState("");
   const [allFiles, setAllFiles]     = useState([]);
+  const [activeScanId, setActiveScanId] = useState("");
+  const [fileOffset, setFileOffset] = useState(0);
+  const [fileTotal, setFileTotal] = useState(0);
+  const [indexedFileCount, setIndexedFileCount] = useState(0);
   const [folders, setFolders]       = useState({});
   const ws = useRef(null);
   const wsRetryTimer  = useRef(null);
+  const initialTargetPathRef = useRef(targetPath);
   // Refs para acumular datos durante el escaneo sin disparar re-renders por cada lote
   const allFilesRef   = useRef([]);
+  const categoryTotalsRef = useRef({});
+  const scannedFilesRef = useRef(0);
   const foldersRef    = useRef({});
   const flushTimer    = useRef(null);
   const handleMsgRef  = useRef(null); // siempre apunta a la versión más reciente
@@ -79,9 +101,6 @@ export default function App() {
 
   // ── Vista activa ──────────────────────────────────────────────────────────────
   const [viewMode, setViewMode] = useState("table"); // "table" | "treemap" | "timeline"
-
-  // ── Toast ─────────────────────────────────────────────────────────────────────
-  const toast = useToast();
 
   // ── Alertas de riesgo ────────────────────────────────────────────────────────
   const [riskAlerts, setRiskAlerts]     = useState([]);
@@ -172,7 +191,7 @@ export default function App() {
   const [settingsTab, setSettingsTab]     = useState("keys"); // keys | models | params
   const [config, setConfig]               = useState({});
   const [apiKeys, setApiKeys]             = useState({ GEMINI_API_KEY:"", ANTHROPIC_API_KEY:"", GROQ_API_KEY:"" });
-  const [modelInputs, setModelInputs]     = useState({ GEMINI_MODEL:"", GROQ_MODEL:"", CLAUDE_MODEL:"", OLLAMA_MODEL:"" });
+  const [modelInputs, setModelInputs]     = useState({ GEMINI_MODEL:"", GROQ_MODEL:"", CLAUDE_MODEL:"", OLLAMA_MODEL:"", LM_STUDIO_MODEL:"" });
   const [savingConfig, setSavingConfig]   = useState(false);
   const [configMsg, setConfigMsg]         = useState("");
   const [testingProvider, setTestingProvider] = useState(null);   // id del provider en prueba
@@ -185,32 +204,38 @@ export default function App() {
   // Modelos Ollama detectados localmente
   const [ollamaModels, setOllamaModels]   = useState([]);
   const [ollamaLoading, setOllamaLoading] = useState(false);
+  const [lmStudioModels, setLmStudioModels] = useState([]);
+  const [lmStudioLoading, setLmStudioLoading] = useState(false);
 
   const fetchOllamaModels = async () => {
     setOllamaLoading(true);
     try {
       const r = await fetch(`${API}/api/ollama/models`);
-      if (r.ok) {
-        const d = await r.json();
-        setOllamaModels(d.models || []);
-      }
-    } catch {}
+      const d = await r.json();
+      setOllamaModels(d.ok ? (d.models || []) : []);
+      if (!r.ok || !d.ok) setConfigMsg(localModelError("Ollama", d));
+    } catch (error) {
+      setOllamaModels([]);
+      setConfigMsg(localModelError("Ollama", null, error.message));
+    }
     finally { setOllamaLoading(false); }
   };
 
-  // ── Init ──────────────────────────────────────────────────────────────────────
-  useEffect(() => {
-    connectWs();
-    fetchDiskInfo(targetPath);
-    fetchConfig();
-    fetchOllamaModels();
-    return () => {
-      if (wsRetryTimer.current) clearTimeout(wsRetryTimer.current);
-      if (flushTimer.current)   clearTimeout(flushTimer.current);
-      ws.current?.close();
-    };
-  }, []);
+  const fetchLmStudioModels = async () => {
+    setLmStudioLoading(true);
+    try {
+      const r = await fetch(`${API}/api/lmstudio/models`);
+      const d = await r.json();
+      setLmStudioModels(d.ok ? (d.models || []) : []);
+      if (!r.ok || !d.ok) setConfigMsg(localModelError("LM Studio", d));
+    } catch (error) {
+      setLmStudioModels([]);
+      setConfigMsg(localModelError("LM Studio", null, error.message));
+    }
+    finally { setLmStudioLoading(false); }
+  };
 
+  // ── Init ──────────────────────────────────────────────────────────────────────
   // Debounce nameFilter → nameFilterDeferred (200 ms)
   useEffect(() => {
     const t = setTimeout(() => setNameFilterDeferred(nameFilter), 200);
@@ -236,7 +261,7 @@ export default function App() {
   }, [chatHistory, chatLoading]);
 
   // ── WebSocket ─────────────────────────────────────────────────────────────────
-  const connectWs = () => {
+  const connectWs = useCallback(() => {
     if (ws.current && ws.current.readyState < 2) ws.current.close();
     const sock = new WebSocket("ws://127.0.0.1:8000/ws/scan");
     sock.onopen  = () => {
@@ -255,7 +280,20 @@ export default function App() {
       msgs.forEach(m => handleMsgRef.current?.(m));
     };
     ws.current = sock;
-  };
+  }, []);
+
+  useEffect(() => {
+    connectWs();
+    fetchDiskInfo(initialTargetPathRef.current);
+    fetchConfig();
+    fetchOllamaModels();
+    fetchLmStudioModels();
+    return () => {
+      if (wsRetryTimer.current) clearTimeout(wsRetryTimer.current);
+      if (flushTimer.current) clearTimeout(flushTimer.current);
+      ws.current?.close();
+    };
+  }, [connectWs]);
 
   // Vuelca refs → estado (llamado por timer periódico y al finalizar)
   const flushToState = useCallback(() => {
@@ -270,15 +308,61 @@ export default function App() {
     }
   }, [flushToState]);
 
+  const loadScanFiles = useCallback(async (scanId, offset = 0) => {
+    if (!scanId) return;
+    const params = new URLSearchParams({
+      offset: String(offset),
+      limit: String(SCAN_PAGE_LIMIT),
+      sort: sortCol,
+      order: sortAsc ? "asc" : "desc",
+    });
+    if (nameFilterDeferred) params.set("query", nameFilterDeferred);
+    if (activeCategory) params.set("category", activeCategory);
+    if (selectedFolder) params.set("parent", selectedFolder);
+    if (sizeFilter > 0) params.set("min_size", String(sizeFilter));
+    if (atimeFilter > 0) {
+      params.set("accessed_before", String(Math.floor(Date.now() / 1000 - atimeFilter)));
+    }
+    try {
+      const response = await fetch(`${API}/api/scans/${scanId}/files?${params}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      setAllFiles(data.files || []);
+      setFileTotal(data.total || 0);
+      setFileOffset(data.offset || 0);
+    } catch (error) {
+      setStatusDot("warn");
+      setStatusMsg(`No se pudo cargar el índice: ${error.message}`);
+    }
+  }, [
+    activeCategory,
+    atimeFilter,
+    nameFilterDeferred,
+    selectedFolder,
+    sizeFilter,
+    sortAsc,
+    sortCol,
+  ]);
+
+  useEffect(() => {
+    if (!activeScanId || scanning) return undefined;
+    const timer = setTimeout(() => loadScanFiles(activeScanId, 0), 0);
+    return () => clearTimeout(timer);
+  }, [activeScanId, loadScanFiles, scanning]);
+
   const handleMsg = (m) => {
     const t = m.type;
     if (t === "start") {
       // Limpiar refs y estado
       allFilesRef.current = [];
+      categoryTotalsRef.current = {};
+      scannedFilesRef.current = 0;
       foldersRef.current  = {};
       if (flushTimer.current) { clearTimeout(flushTimer.current); flushTimer.current = null; }
       setScanning(true); setProgress(0);
       setAllFiles([]); setFolders({});
+      setActiveScanId(m.scan_id || "");
+      setFileOffset(0); setFileTotal(0); setIndexedFileCount(0);
       setSummary(null); setShowSummary(false); setDuplicates([]);
       setHeavyFolders([]);
       setStatusDot("scanning");
@@ -294,8 +378,20 @@ export default function App() {
       };
       scheduleFlush();
     } else if (t === "file_batch") {
-      // Acumular en ref sin disparar re-render por cada lote
-      for (let i = 0; i < m.entries.length; i++) allFilesRef.current.push(m.entries[i]);
+      // Mantener solo una vista previa en React; el backend conserva el índice completo.
+      scannedFilesRef.current += m.entries.length;
+      for (let i = 0; i < m.entries.length; i++) {
+        const file = m.entries[i];
+        allFilesRef.current.push(file);
+        categoryTotalsRef.current[file.category] =
+          (categoryTotalsRef.current[file.category] || 0) + file.size;
+      }
+      if (allFilesRef.current.length > SCAN_PREVIEW_LIMIT) {
+        allFilesRef.current.splice(
+          0,
+          allFilesRef.current.length - SCAN_PREVIEW_LIMIT,
+        );
+      }
       scheduleFlush();
     } else if (t === "heavy_folder") {
       setHeavyFolders(prev => {
@@ -315,28 +411,38 @@ export default function App() {
       setAllFiles([...allFilesRef.current]);
       setFolders({...foldersRef.current});
       setScanning(false); setProgress(100);
+      setActiveScanId(m.scan_id || activeScanId);
+      setIndexedFileCount(m.files_scanned ?? scannedFilesRef.current);
       const dups = Array.isArray(m.duplicates) ? m.duplicates : [];
       setDuplicates(dups);
-      const hasErrors = (m.errors || 0) > 0;
-      setStatusDot(hasErrors ? "warn" : "ok");
+      const errorCount = m.error_count ?? m.errors ?? 0;
+      const excludedCount = m.excluded_count ?? 0;
+      const hasWarnings = errorCount > 0 || excludedCount > 0;
+      setStatusDot(hasWarnings ? "warn" : "ok");
       setStatusMsg(
-        hasErrors
-          ? `Completado en ${m.elapsed?.toFixed(1)}s — ⚠ ${m.errors} carpeta(s) inaccesible(s)`
+        errorCount > 0
+          ? `Completado en ${m.elapsed?.toFixed(1)}s — ⚠ ${errorCount} acceso(s) fallido(s)`
+          : excludedCount > 0
+            ? `Completado en ${m.elapsed?.toFixed(1)}s — ${excludedCount} carpeta(s) del sistema excluida(s)`
           : `✓ Completado en ${m.elapsed?.toFixed(1)}s`
       );
       setStatusStats("");
+      setSummary({
+        files: m.files_scanned ?? scannedFilesRef.current,
+        folders: Object.keys(foldersRef.current).length,
+        totalBytes: m.total_bytes || 0,
+        duplicates: dups.length,
+        categories: { ...categoryTotalsRef.current },
+      });
+      setShowSummary(true);
       // Guardar en historial de escaneos (con resumen de carpetas y categorías)
       setScanHistory(prev => {
-        const catTotals = {};
-        for (const f of allFilesRef.current) {
-          catTotals[f.category] = (catTotals[f.category] || 0) + f.size;
-        }
         const entry = {
           path:       targetPath,
           ts:         Date.now(),
-          files:      allFilesRef.current.length,
+          files:      m.files_scanned ?? scannedFilesRef.current,
           bytes:      m.total_bytes || 0,
-          categories: catTotals,
+          categories: { ...categoryTotalsRef.current },
           topFolders: Object.values(foldersRef.current)
             .sort((a,b) => b.size - a.size).slice(0, 50)
             .map(f => ({ path: f.path, name: f.name || f.path.split(/[\\/]/).pop(), size: f.size, file_count: f.file_count })),
@@ -346,10 +452,10 @@ export default function App() {
         return next;
       });
       // Toast de finalización
-      if (hasErrors) {
-        _emitToast({ id: _nextToastId(), msg: `Escaneo completado con ${m.errors} error(es) de acceso`, type: "warning", duration: 4000 });
+      if (hasWarnings) {
+        emitToast({ id: nextToastId(), msg: `Escaneo completado con ${errorCount} error(es) y ${excludedCount} exclusión(es)`, type: "warning", duration: 4000 });
       } else {
-        _emitToast({ id: _nextToastId(), msg: `✓ Escaneo completado en ${m.elapsed?.toFixed(1)}s`, type: "success", duration: 3500 });
+        emitToast({ id: nextToastId(), msg: `✓ Escaneo completado en ${m.elapsed?.toFixed(1)}s`, type: "success", duration: 3500 });
       }
     }
   };
@@ -361,7 +467,7 @@ export default function App() {
     const send = () => ws.current?.send(JSON.stringify({ action:"start", path }));
     if (ws.current?.readyState === WebSocket.OPEN) send();
     else { connectWs(); setTimeout(send, 400); }
-  }, [scanning, targetPath]);
+  }, [connectWs, scanning, targetPath]);
 
   // Mantener ref de startScan para modo agente (evitar closure stale en sendChat)
   useEffect(() => { startScanRef.current = startScan; }, [startScan]);
@@ -378,7 +484,7 @@ export default function App() {
     try {
       const r = await fetch(`${API}/api/disk-info?path=${encodeURIComponent(path)}`);
       if (r.ok) setDiskInfo(await r.json());
-    } catch {}
+    } catch { /* El panel de disco puede no estar disponible durante el arranque. */ }
   };
 
   // ── Config ────────────────────────────────────────────────────────────────────
@@ -394,9 +500,10 @@ export default function App() {
           GROQ_MODEL:    d.GROQ_MODEL    || "",
           CLAUDE_MODEL:  d.CLAUDE_MODEL  || "",
           OLLAMA_MODEL:  d.OLLAMA_MODEL  || "",
+          LM_STUDIO_MODEL: d.LM_STUDIO_MODEL || "",
         });
       }
-    } catch {}
+    } catch { /* La configuración se carga de forma tolerante al fallo. */ }
   };
 
   const saveConfig = async () => {
@@ -436,6 +543,7 @@ export default function App() {
   // Paso 1: filtrar — solo re-ejecuta cuando cambian los filtros o allFiles
   const _filteredOnly = useMemo(() => {
     if (scanning) return allFiles.slice(-500);
+    if (activeScanId) return allFiles;
     return allFiles.filter(f => {
       if (activeCategory && f.category !== activeCategory) return false;
       if (sizeFilter > 0 && f.size < sizeFilter) return false;
@@ -447,13 +555,14 @@ export default function App() {
       }
       return true;
     });
-  }, [allFiles, scanning, activeCategory, sizeFilter, nameFilterDeferred, selectedFolder, atimeFilter]);
+  }, [activeScanId, allFiles, scanning, activeCategory, sizeFilter, nameFilterDeferred, selectedFolder, atimeFilter]);
 
   // Paso 2: ordenar — solo re-ejecuta cuando cambia el orden o el array filtrado.
   // _filteredOnly ya es un array nuevo (creado por .filter()), podemos ordenarlo in-place
   // sin spread, ahorrando la copia O(n) completa.
   const filteredFiles = useMemo(() => {
     if (scanning) return _filteredOnly;
+    if (activeScanId) return _filteredOnly;
     const isSize = sortCol === "size";
     return _filteredOnly.slice().sort((a, b) => {
       const va = isSize ? a.size : (a[sortCol] ?? "");
@@ -461,37 +570,13 @@ export default function App() {
       const cmp = typeof va === "number" ? va - vb : String(va).localeCompare(String(vb));
       return sortAsc ? cmp : -cmp;
     });
-  }, [_filteredOnly, scanning, sortCol, sortAsc]);
+  }, [_filteredOnly, activeScanId, scanning, sortCol, sortAsc]);
 
   const sortedFolders = useMemo(() =>
     Object.values(folders || {}).sort((a, b) => b.size - a.size),
   [folders]);
 
   const topFolders = useMemo(() => sortedFolders.slice(0, 200), [sortedFolders]);
-
-  // ── Summary (se calcula al terminar, diferido para no bloquear el render) ─────
-  useEffect(() => {
-    if (progress === 100 && allFiles.length > 0) {
-      // setTimeout(0) libera el hilo principal para que React pinte "done" primero
-      setTimeout(() => {
-        const cats = {};
-        let totalBytes = 0;
-        for (let i = 0; i < allFiles.length; i++) {
-          const f = allFiles[i];
-          cats[f.category] = (cats[f.category] || 0) + f.size;
-          totalBytes += f.size;
-        }
-        setSummary({
-          files: allFiles.length,
-          folders: Object.keys(folders || {}).length,
-          totalBytes,
-          duplicates: duplicates.length,
-          categories: cats,
-        });
-        setShowSummary(true);
-      }, 0);
-    }
-  }, [progress]);
 
   // ── Chat ──────────────────────────────────────────────────────────────────────
   // Refs para evitar closures stale en la función async de larga duración
@@ -539,9 +624,6 @@ export default function App() {
   const onHoverOutCard = useCallback(e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.background = C.bgCard; }, [C.border, C.bgCard]);
 
   // ── Imagen adjunta: helpers ───────────────────────────────────────────────────
-  // Tipos MIME aceptados por el backend
-  const ACCEPTED_MIME = ["image/png", "image/jpeg", "image/webp"];
-
   const _loadImageFile = useCallback((file) => {
     if (!file || !ACCEPTED_MIME.includes(file.type)) return;
     const reader = new FileReader();
@@ -596,10 +678,10 @@ export default function App() {
 
   // Notificar al chat cuando termina un escaneo
   useEffect(() => {
-    if (progress === 100 && allFiles.length > 0) {
+    if (progress === 100 && indexedFileCount > 0) {
       setChatHistory(prev => [
         ...prev,
-        { role:"system", content:`✓ Escaneo completado — ${allFiles.length.toLocaleString("es-ES")} archivos indexados. Puedes preguntarme sobre ellos.` }
+        { role:"system", content:`✓ Escaneo completado — ${indexedFileCount.toLocaleString("es-ES")} archivos indexados. Puedes preguntarme sobre ellos.` }
       ]);
       // Detectar riesgos automáticamente al terminar
       fetch(`${API}/api/risks`)
@@ -608,8 +690,8 @@ export default function App() {
           if (d.alerts?.length > 0) {
             setRiskAlerts(d.alerts);
             const highs = d.alerts.filter(a => a.severity === "high").length;
-            _emitToast({
-              id: _nextToastId(),
+            emitToast({
+              id: nextToastId(),
               msg: highs > 0
                 ? `⚠ ${highs} riesgo(s) crítico(s) detectado(s) — pulsa 🔔 para ver`
                 : `${d.alerts.length} alerta(s) de riesgo detectada(s)`,
@@ -620,9 +702,11 @@ export default function App() {
             setRiskAlerts([]);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          setRiskAlerts([]);
+        });
     }
-  }, [progress]);
+  }, [indexedFileCount, progress]);
 
   // Ref para acceder a startScan desde sendChat sin closure stale
   const startScanRef = useRef(null);
@@ -692,7 +776,9 @@ export default function App() {
               pendingChunk += item.chunk;
               if (!flushId) flushId = setTimeout(flushChunk, 100);
             }
-          } catch {}
+          } catch {
+            // Ignorar fragmentos SSE incompletos; el siguiente chunk completa el buffer.
+          }
         }
       }
       if (flushId) { clearTimeout(flushId); flushChunk(); }
@@ -724,7 +810,7 @@ export default function App() {
       chatLoadingRef.current = false;
       setChatLoading(false);
     }
-  }, []);
+  }, [clearAttachedImage]);
 
   // ── Computed ──────────────────────────────────────────────────────────────────
   // Memoizado para evitar 3 llamadas a .filter() separadas en el render del chat
@@ -824,7 +910,7 @@ export default function App() {
                   {targetPath && (
                     <div className="border-t px-3 py-2" style={{ borderColor: C.border }}>
                       <button onClick={() => { toggleFavorite(targetPath); setShowFavMenu(false);
-                                               _emitToast({ id: _nextToastId(), msg: favorites.includes(targetPath) ? "Eliminado de favoritos" : `"${targetPath.split(/[\\/]/).pop()}" añadido a favoritos`, type: "success", duration: 2500 }); }}
+                                               emitToast({ id: nextToastId(), msg: favorites.includes(targetPath) ? "Eliminado de favoritos" : `"${targetPath.split(/[\\/]/).pop()}" añadido a favoritos`, type: "success", duration: 2500 }); }}
                               className="w-full flex items-center gap-2 text-[10px] py-1 transition-all hover:brightness-110"
                               style={{ color: favorites.includes(targetPath) ? C.amber : C.green }}>
                         <Star size={9} fill={favorites.includes(targetPath) ? "currentColor" : "none"}/>
@@ -867,7 +953,7 @@ export default function App() {
               { id:"treemap",  Icon: LayoutGrid,  title:"Treemap"  },
               { id:"timeline", Icon: CalendarDays,title:"Tiempo"   },
               { id:"barchart", Icon: BarChart2,   title:"Barras"   },
-            ].map(({ id, Icon: VIcon, title }) => (
+            ].map(({ id, Icon, title }) => (
               <button key={id} onClick={() => setViewMode(id)} title={title}
                       className="flex items-center gap-1 px-2 py-1.5 text-[10px] transition-all"
                       style={{
@@ -875,7 +961,7 @@ export default function App() {
                         color:      viewMode===id ? C.accentL : C.textMuted,
                         borderRight: id!=="barchart" ? `1px solid ${C.border}` : undefined,
                       }}>
-                <VIcon size={12}/>
+                {React.createElement(Icon, { size: 12 })}
                 <span className="hidden lg:inline">{title}</span>
               </button>
             ))}
@@ -1302,9 +1388,36 @@ export default function App() {
               />
             )}
 
-            <div className="px-3 py-1 text-[10px] border-t shrink-0 flex justify-between glass-surface" style={{ color: C.textMuted, borderColor: C.border,  }}>
-              <span>{fmtNum(filteredFiles.length)} archivos{allFiles.length !== filteredFiles.length && !scanning ? ` / ${fmtNum(allFiles.length)} total` : ""}</span>
-              {scanning && <span style={{ color: C.accent }}>escaneando…</span>}
+            <div className="px-3 py-1 text-[10px] border-t shrink-0 flex justify-between items-center glass-surface" style={{ color: C.textMuted, borderColor: C.border }}>
+              <span>
+                {scanning
+                  ? `${fmtNum(scannedFilesRef.current)} archivos indexados`
+                  : fileTotal > 0
+                    ? `${fmtNum(fileOffset + 1)}–${fmtNum(Math.min(fileOffset + filteredFiles.length, fileTotal))} / ${fmtNum(fileTotal)}`
+                    : `${fmtNum(filteredFiles.length)} archivos`}
+              </span>
+              {scanning ? (
+                <span style={{ color: C.accent }}>escaneando…</span>
+              ) : activeScanId && fileTotal > SCAN_PAGE_LIMIT ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    disabled={fileOffset === 0}
+                    onClick={() => loadScanFiles(activeScanId, Math.max(0, fileOffset - SCAN_PAGE_LIMIT))}
+                    className="px-2 py-0.5 rounded disabled:opacity-30"
+                    style={{ border: `1px solid ${C.border}` }}
+                  >
+                    Anterior
+                  </button>
+                  <button
+                    disabled={fileOffset + filteredFiles.length >= fileTotal}
+                    onClick={() => loadScanFiles(activeScanId, fileOffset + SCAN_PAGE_LIMIT)}
+                    className="px-2 py-0.5 rounded disabled:opacity-30"
+                    style={{ border: `1px solid ${C.border}` }}
+                  >
+                    Siguiente
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
           </>}
@@ -1385,9 +1498,9 @@ export default function App() {
           {/* Barra del modelo activo */}
           <div className="px-3 pb-2 flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ background: { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981" }[provider] || C.green }} />
+                  style={{ background: { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981", lmstudio:"#a78bfa" }[provider] || C.green }} />
             <span className="text-[9px] font-mono truncate" style={{ color: C.textMuted }}>
-              {config[`${provider==="gemini"?"GEMINI":provider==="groq"?"GROQ":provider==="claude"?"CLAUDE":"OLLAMA"}_MODEL`] || provider}
+              {config[`${provider==="gemini"?"GEMINI":provider==="groq"?"GROQ":provider==="claude"?"CLAUDE":provider==="ollama"?"OLLAMA":"LM_STUDIO"}_MODEL`] || provider}
             </span>
             <div className="flex items-center gap-1.5 ml-auto shrink-0">
               {/* Indicador de historial persistente */}
@@ -1426,6 +1539,9 @@ export default function App() {
           fetchOllamaModels={fetchOllamaModels}
           ollamaModels={ollamaModels}
           ollamaLoading={ollamaLoading}
+          fetchLmStudioModels={fetchLmStudioModels}
+          lmStudioModels={lmStudioModels}
+          lmStudioLoading={lmStudioLoading}
 
           config={config}
           savingConfig={savingConfig}
@@ -1500,7 +1616,7 @@ export default function App() {
             );
             const isUser = msg.role === "user";
             const msgProvider = msg.provider || provider;
-            const PROV_COLORS = { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981" };
+            const PROV_COLORS = { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981", lmstudio:"#a78bfa" };
             const provClr = PROV_COLORS[msgProvider] || C.green;
             // Limpiar instrucciones [SCAN:...] del texto visible
             const visibleContent = msg.content?.replace(/\[SCAN:[^\]]+\]/g, "").trim();

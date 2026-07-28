@@ -13,7 +13,7 @@ import ui.theme as theme
 from chatbot import config
 
 
-PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama"]
+PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama", "lmstudio"]
 
 _PROVIDER_INFO = {
     "gemini": {
@@ -69,6 +69,16 @@ _PROVIDER_INFO = {
         "model_key":    "OLLAMA_MODEL",
         "hint":         "Sin internet · Sin API key  •  ollama.com/download",
         "color":        "#4ecdc4",
+        "requires_key": False,
+        "models": [],   # se carga dinámicamente
+    },
+    "lmstudio": {
+        "label":        "LM Studio (Local)",
+        "key_name":     None,
+        "key_lbl":      None,
+        "model_key":    "LM_STUDIO_MODEL",
+        "hint":         "Sin internet · Sin API key · servidor local en el puerto 1234",
+        "color":        "#a78bfa",
         "requires_key": False,
         "models": [],   # se carga dinámicamente
     },
@@ -213,8 +223,8 @@ class APISettingsDialog(tk.Toplevel):
                    padx=(8, 0), pady=(8, 2))
         self._model_combos[pid] = combo
 
-        # Botón recargar modelos (Groq, Gemini, Ollama)
-        if pid in ("groq", "gemini", "ollama"):
+        # Botón recargar modelos (Groq, Gemini y servidores locales)
+        if pid in ("groq", "gemini", "ollama", "lmstudio"):
             tk.Button(
                 card, text="↺", bg=theme.BG_PANEL, fg=theme.TEXT_SECONDARY,
                 relief="flat", bd=0, cursor="hand2", font=("Segoe UI", 11),
@@ -256,6 +266,7 @@ class APISettingsDialog(tk.Toplevel):
             groq_model=self._model_vars["groq"].get().strip(),
             claude_model=self._model_vars["claude"].get().strip(),
             ollama_model=self._model_vars["ollama"].get().strip() or "llama3.2",
+            lm_studio_model=self._model_vars["lmstudio"].get().strip(),
         )
 
         if self._on_save:
@@ -279,6 +290,8 @@ class APISettingsDialog(tk.Toplevel):
                     models = self._fetch_groq_models()
                 elif pid == "ollama":
                     models = self._fetch_ollama_models()
+                elif pid == "lmstudio":
+                    models = self._fetch_lmstudio_models()
             except Exception as e:
                 self.after(0, lambda: self._status_labels[pid].config(
                     text=f"✗ {str(e)[:40]}", fg=theme.ACCENT))
@@ -326,9 +339,12 @@ class APISettingsDialog(tk.Toplevel):
         return sorted(m.id for m in resp.data)
 
     def _fetch_ollama_models(self) -> list[str]:
-        import ollama
-        resp = ollama.list()
-        return [m.model for m in resp.models] or ["llama3.2"]
+        from chatbot.providers.ollama import OllamaProvider
+        return OllamaProvider().list_models()
+
+    def _fetch_lmstudio_models(self) -> list[str]:
+        from chatbot.providers.lmstudio import LMStudioProvider
+        return LMStudioProvider().list_models()
 
     # ── verificación ──────────────────────────────────────────────────────────
 

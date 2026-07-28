@@ -9,6 +9,7 @@ export const SettingsModal = ({
   showKeys, setShowKeys,
   provider, setProvider,
   fetchOllamaModels, ollamaModels, ollamaLoading,
+  fetchLmStudioModels, lmStudioModels, lmStudioLoading,
   config, savingConfig, configMsg,
   testingProvider, testResults, saveConfig, testProvider,
   C, themeId, setTheme,
@@ -63,7 +64,7 @@ export const SettingsModal = ({
                               color:      settingsTab===id ? C.accentL : C.textSec,
                               borderLeft: `3px solid ${settingsTab===id ? C.accent : "transparent"}`,
                             }}>
-                      <NavIcon size={13} />
+                      {React.createElement(NavIcon, { size: 13 })}
                       {label}
                     </button>
                   ))}
@@ -167,7 +168,7 @@ export const SettingsModal = ({
                           );
                         })}
                         <p className="text-[10px] leading-relaxed px-1" style={{ color: C.textMuted }}>
-                          Las claves se almacenan en <span className="font-mono" style={{ color: C.textAccent }}>%APPDATA%\DiskAnalyzer\api_keys.json</span> y nunca se suben a ningún servidor.
+                          Las claves se almacenan en el <span style={{ color: C.textAccent }}>Administrador de Credenciales de Windows</span>. Los modelos se guardan en <span className="font-mono" style={{ color: C.textAccent }}>%APPDATA%\DiskAnalyzer\settings.json</span>.
                         </p>
                       </div>
                     );
@@ -351,6 +352,61 @@ export const SettingsModal = ({
                             )}
                           </div>
                         </div>
+
+                        {/* LM Studio */}
+                        <div className="rounded-xl overflow-hidden glass-card" style={{ border:`1px solid ${C.border}` }}>
+                          <div className="flex items-center gap-3 px-4 py-2.5 border-b glass-card" style={{ borderColor: C.border }}>
+                            <div className="w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-bold shrink-0"
+                                 style={{ background:`${C.purple}25`, color: C.purple }}>L</div>
+                            <span className="text-xs font-bold" style={{ color: C.textPri }}>LM Studio (local)</span>
+                            {modelInputs.LM_STUDIO_MODEL && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono truncate max-w-[120px]"
+                                    style={{ background:`${C.purple}20`, color: C.purple }}>
+                                ✓ {modelInputs.LM_STUDIO_MODEL}
+                              </span>
+                            )}
+                            <button onClick={fetchLmStudioModels} disabled={lmStudioLoading}
+                                    className="ml-auto flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-full transition-all hover:brightness-125 disabled:opacity-50"
+                                    style={{ background:`${C.purple}20`, color: C.purple, border:`1px solid ${C.purple}40` }}>
+                              <RefreshCw size={10} className={lmStudioLoading ? "animate-spin" : ""}/>
+                              {lmStudioLoading ? "Detectando…" : "Detectar"}
+                            </button>
+                          </div>
+                          <div className="p-2">
+                            {lmStudioModels.length > 0 ? (
+                              <div className="space-y-1">
+                                {lmStudioModels.map(m => (
+                                  <button key={m} onClick={() => setModelInputs(p => ({...p, LM_STUDIO_MODEL: m}))}
+                                          className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
+                                          style={{
+                                            background: modelInputs.LM_STUDIO_MODEL===m ? `${C.purple}18` : "transparent",
+                                            border: `1px solid ${modelInputs.LM_STUDIO_MODEL===m ? C.purple+"50" : "transparent"}`,
+                                          }}>
+                                    <div className="w-1.5 h-1.5 rounded-full shrink-0"
+                                         style={{ background: modelInputs.LM_STUDIO_MODEL===m ? C.purple : C.border }}/>
+                                    <span className="text-[11px] font-mono flex-1 truncate"
+                                          style={{ color: modelInputs.LM_STUDIO_MODEL===m ? C.purple : C.textPri }}>{m}</span>
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded"
+                                          style={{ background:`${C.purple}15`, color: C.purple }}>local</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="p-2 space-y-2">
+                                <input type="text" value={modelInputs.LM_STUDIO_MODEL}
+                                       onChange={e => setModelInputs(p => ({...p, LM_STUDIO_MODEL: e.target.value}))}
+                                       placeholder={lmStudioLoading ? "Detectando…" : "ej: modelo cargado en LM Studio…"}
+                                       className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono"
+                                       style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }}/>
+                                {!lmStudioLoading && (
+                                  <p className="text-[10px]" style={{ color: C.textMuted }}>
+                                    Activa el servidor local de LM Studio (normalmente <span className="font-mono">127.0.0.1:1234</span>) y pulsa «Detectar».
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     );
                   })()}
@@ -521,8 +577,14 @@ export const SettingsModal = ({
                             linkLabel: "ollama.com/download",
                           },
                           {
+                            heading: "LM Studio (local, sin clave)",
+                            body: "Descarga LM Studio, carga un modelo y activa el servidor local OpenAI-compatible en el puerto 1234. En Ajustes › Modelos › LM Studio pulsa «Detectar» para elegir el modelo cargado.",
+                            link: "https://lmstudio.ai/",
+                            linkLabel: "lmstudio.ai",
+                          },
+                          {
                             heading: "¿Dónde se guardan las claves?",
-                            body: "Las claves se almacenan únicamente en tu equipo en %APPDATA%\\DiskAnalyzer\\api_keys.json y nunca se envían a ningún servidor externo.",
+                            body: "Las claves se almacenan en el Administrador de Credenciales de Windows. Los modelos y demás ajustes no sensibles se guardan en %APPDATA%\\DiskAnalyzer\\settings.json.",
                           },
                         ],
                       },
@@ -542,7 +604,7 @@ export const SettingsModal = ({
                               >
                                 <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
                                      style={{ background:`${color}25`, color }}>
-                                  <DocIcon size={14}/>
+                                  {React.createElement(DocIcon, { size: 14 })}
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <p className="text-xs font-semibold" style={{ color: C.textPri }}>{title}</p>

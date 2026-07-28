@@ -10,6 +10,7 @@ groq==1.1.1
 # Sistema / monitoreo
 psutil==6.1.1
 httpx==0.28.1
+# Ollama y LM Studio se integran mediante HTTP; no requieren SDK adicional.
 
 # Almacenamiento seguro de credenciales (Administrador de Credenciales de Windows)
 keyring==25.7.0

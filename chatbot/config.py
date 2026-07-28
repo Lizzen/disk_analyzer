@@ -95,6 +95,7 @@ GEMINI_MODEL  = _saved.get("GEMINI_MODEL",  "gemini-2.0-flash-lite")
 GROQ_MODEL    = _saved.get("GROQ_MODEL",    "llama-3.1-70b-versatile")
 CLAUDE_MODEL  = _saved.get("CLAUDE_MODEL",  "claude-haiku-4-5-20251001")
 OLLAMA_MODEL  = _saved.get("OLLAMA_MODEL",  "llama3.2")
+LM_STUDIO_MODEL = _saved.get("LM_STUDIO_MODEL", "")
 
 # ── Comportamiento del chat ───────────────────────────────────────────────────
 MAX_HISTORY_MESSAGES = 20
@@ -124,12 +125,14 @@ def get_key(name: str) -> str:
 
 def set_keys(keys: dict[str, str], default_provider: str = "",
              gemini_model: str = "", groq_model: str = "",
-             claude_model: str = "", ollama_model: str = "") -> None:
+             claude_model: str = "", ollama_model: str = "",
+             lm_studio_model: str = "") -> None:
     """
     Guarda las claves y configuración.
     Las claves de API van al keyring; los ajustes de modelo/proveedor van al JSON.
     """
-    global _saved, DEFAULT_PROVIDER, GEMINI_MODEL, GROQ_MODEL, CLAUDE_MODEL, OLLAMA_MODEL
+    global _saved, DEFAULT_PROVIDER, GEMINI_MODEL, GROQ_MODEL, CLAUDE_MODEL
+    global OLLAMA_MODEL, LM_STUDIO_MODEL
     new_data = dict(_saved)
 
     for k, v in keys.items():
@@ -157,6 +160,8 @@ def set_keys(keys: dict[str, str], default_provider: str = "",
         new_data["CLAUDE_MODEL"] = claude_model
     if ollama_model:
         new_data["OLLAMA_MODEL"] = ollama_model
+    if lm_studio_model:
+        new_data["LM_STUDIO_MODEL"] = lm_studio_model
 
     _save_settings(new_data)
     _saved = new_data
@@ -171,6 +176,8 @@ def set_keys(keys: dict[str, str], default_provider: str = "",
         CLAUDE_MODEL = claude_model
     if ollama_model:
         OLLAMA_MODEL = ollama_model
+    if lm_studio_model:
+        LM_STUDIO_MODEL = lm_studio_model
 
 
 def get_config() -> dict:
@@ -185,6 +192,7 @@ def get_config() -> dict:
         "GROQ_MODEL":        _saved.get("GROQ_MODEL",    "llama-3.1-70b-versatile"),
         "CLAUDE_MODEL":      _saved.get("CLAUDE_MODEL",  "claude-haiku-4-5-20251001"),
         "OLLAMA_MODEL":      _saved.get("OLLAMA_MODEL",  "llama3.2"),
+        "LM_STUDIO_MODEL":   _saved.get("LM_STUDIO_MODEL", ""),
     }
 
 
@@ -193,10 +201,13 @@ def all_providers_status() -> dict[str, tuple[bool, str]]:
     Devuelve el estado de disponibilidad de todos los providers.
     Retorna dict {provider_id: (disponible, mensaje)}.
     """
-    from chatbot.providers.gemini  import GeminiProvider
-    from chatbot.providers.claude  import ClaudeProvider
-    from chatbot.providers.groq_p  import GroqProvider
-    from chatbot.providers.ollama  import OllamaProvider
+    from concurrent.futures import ThreadPoolExecutor
+    from chatbot.providers.registry import iter_providers
 
-    providers = [GeminiProvider(), ClaudeProvider(), GroqProvider(), OllamaProvider(OLLAMA_MODEL)]
-    return {p.info.id: p.is_available() for p in providers}
+    providers = iter_providers()
+    with ThreadPoolExecutor(max_workers=len(providers)) as executor:
+        results = list(executor.map(lambda provider: provider.is_available(), providers))
+    return {
+        provider.info.id: result
+        for provider, result in zip(providers, results, strict=True)
+    }

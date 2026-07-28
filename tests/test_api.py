@@ -73,7 +73,7 @@ class TestConfig:
         expected_keys = {
             "has_gemini_key", "has_anthropic_key", "has_groq_key",
             "DEFAULT_PROVIDER", "GEMINI_MODEL", "GROQ_MODEL",
-            "CLAUDE_MODEL", "OLLAMA_MODEL",
+            "CLAUDE_MODEL", "OLLAMA_MODEL", "LM_STUDIO_MODEL",
         }
         assert expected_keys.issubset(set(data.keys()))
 
@@ -107,7 +107,7 @@ class TestProvidersStatus:
         data = client.get("/api/providers/status").json()
         assert isinstance(data, dict)
         # Al menos uno de los providers conocidos debe aparecer
-        known = {"gemini", "groq", "claude", "ollama"}
+        known = {"gemini", "groq", "claude", "ollama", "lmstudio"}
         assert len(known & set(data.keys())) > 0
 
 
@@ -120,6 +120,19 @@ class TestOllamaModels:
 
     def test_returns_models_key(self):
         data = client.get("/api/ollama/models").json()
+        assert "models" in data
+        assert isinstance(data["models"], list)
+
+
+# ── /api/lmstudio/models ─────────────────────────────────────────────────────
+
+class TestLMStudioModels:
+    def test_returns_200(self):
+        r = client.get("/api/lmstudio/models")
+        assert r.status_code == 200
+
+    def test_returns_models_key(self):
+        data = client.get("/api/lmstudio/models").json()
         assert "models" in data
         assert isinstance(data["models"], list)
 
