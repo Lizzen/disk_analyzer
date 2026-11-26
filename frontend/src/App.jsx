@@ -16,10 +16,13 @@ import {
 import { 
   API, APP_VERSION, CHAT_HISTORY_KEY, CHAT_MAX_PERSIST, CHAT_MAX_MEMORY, FAVORITES_KEY, SCAN_HISTORY_KEY, SCAN_HISTORY_MAX,
   CAT_COLORS, CAT_ICONS, PROVIDERS, THEMES, CATEGORIES, 
-  WIN_PATH_RE, _savedTheme, SIZE_FILTERS 
+  WIN_PATH_RE, _savedTheme, SIZE_FILTERS, TIMELINE_NOW_MS 
 } from "./utils/constants";
 import { fmtSize, fmtNum } from "./utils/formatters";
 import { MiniBar, SortIcon } from "./utils/helpers";
+import {
+  applyDeleteToFoldersInPlace, createFolderIndex, findFolderKeyExact, isPathWithin, topFoldersBySize,
+} from "./utils/folderTotals";
 import { ChatMarkdown, TypingDots, ChatActionBar } from "./components/chat/ChatMarkdown";
 import { FileTableVirtual } from "./components/files/FileTableVirtual";
 import { Treemap, Timeline, HorizontalBarChart } from "./components/visualizations/Visualizations";
@@ -32,10 +35,26 @@ import { FolderCompareModal, ScanHistoryModal, SysInfoModal } from "./components
 const ACCEPTED_MIME = ["image/png", "image/jpeg", "image/webp"];
 const SCAN_PREVIEW_LIMIT = 5000;
 const SCAN_PAGE_LIMIT = 1000;
+// Carpetas más grandes que consumen el panel lateral, el treemap y el gráfico de barras
+const SIDEBAR_FOLDER_LIMIT = 200;
+// Referencia estable para el `Timeline` memoizado (un literal [] crearía un array nuevo por render)
+const EMPTY_BUCKETS = [];
+// Colores por proveedor (barra del modelo activo y avatares del chat)
+const PROVIDER_COLORS = { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981", lmstudio:"#a78bfa", llamacpp:"#f97316" };
+// Clave de configuración del modelo de cada proveedor
+const PROVIDER_MODEL_KEYS = { gemini:"GEMINI_MODEL", groq:"GROQ_MODEL", claude:"CLAUDE_MODEL", ollama:"OLLAMA_MODEL", lmstudio:"LM_STUDIO_MODEL", llamacpp:"LLAMACPP_MODEL" };
+const MODEL_CONFIG_FIELDS = [...Object.values(PROVIDER_MODEL_KEYS), "LLAMACPP_BASE_URL"];
+const RESETTABLE_CONFIG_FIELDS = new Set(["LM_STUDIO_MODEL", "LLAMACPP_MODEL", "LLAMACPP_BASE_URL"]);
+const API_KEY_FLAGS = {
+  GEMINI_API_KEY: "has_gemini_key",
+  ANTHROPIC_API_KEY: "has_anthropic_key",
+  GROQ_API_KEY: "has_groq_key",
+};
 const LOCAL_ERROR_HINTS = {
   timeout: "El servidor tardó demasiado en responder.",
   service_unavailable: "Inicia el servidor local y vuelve a detectar modelos.",
   model_not_found: "Carga o descarga el modelo configurado.",
+  model_loading: "El servidor aún está cargando el modelo; espera unos segundos y vuelve a intentarlo.",
   invalid_response: "Comprueba que la URL apunte a la API correcta.",
 };
 
@@ -64,7 +83,12 @@ export default function App() {
   const [fileOffset, setFileOffset] = useState(0);
   const [fileTotal, setFileTotal] = useState(0);
   const [indexedFileCount, setIndexedFileCount] = useState(0);
-  const [folders, setFolders]       = useState({});
+  // Mapa de carpetas publicado a React, dentro de un envoltorio que se renueva en cada publicación
+  // ({ map }). Tras eliminar un archivo el mapa se muta en sitio y se comparte con `foldersRef`
+  // (copiarlo costaría cientos de ms con cientos de miles de carpetas): el envoltorio nuevo es lo
+  // que hace re-renderizar y recalcular los memos que dependen de `foldersView`.
+  const [foldersView, setFoldersView] = useState(() => ({ map: {} }));
+  const folders = foldersView.map;
   const ws = useRef(null);
   const wsRetryTimer  = useRef(null);
   const initialTargetPathRef = useRef(targetPath);
@@ -73,8 +97,21 @@ export default function App() {
   const categoryTotalsRef = useRef({});
   const scannedFilesRef = useRef(0);
   const foldersRef    = useRef({});
+  const scanRootRef   = useRef(null);
+  const scanIdRef     = useRef("");
+  const scanInProgressRef = useRef(false);
+  const scanHistoryTimeRef = useRef(null);
+  const duplicatesRef = useRef([]);
+  // Índice "ruta normalizada -> clave" de foldersRef, perezoso y reutilizado entre eliminaciones;
+  // se invalida cuando el escaneo añade o sustituye carpetas.
+  const folderIndexRef = useRef(null);
   const flushTimer    = useRef(null);
   const handleMsgRef  = useRef(null); // siempre apunta a la versión más reciente
+  // Cancelación / protección frente a respuestas obsoletas del índice del backend
+  const filesAbortRef    = useRef(null);
+  const filesReqIdRef    = useRef(0);
+  const timelineAbortRef = useRef(null);
+  const timelineReqIdRef = useRef(0);
 
   // ── Disco ─────────────────────────────────────────────────────────────────────
   const [diskInfo, setDiskInfo] = useState(null);
@@ -101,6 +138,10 @@ export default function App() {
 
   // ── Vista activa ──────────────────────────────────────────────────────────────
   const [viewMode, setViewMode] = useState("table"); // "table" | "treemap" | "timeline"
+  // Línea de tiempo calculada en el backend sobre el índice completo del escaneo
+  const [timelineData, setTimelineData]       = useState(null); // { scan_id, total_bytes, buckets }
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError]     = useState("");
 
   // ── Alertas de riesgo ────────────────────────────────────────────────────────
   const [riskAlerts, setRiskAlerts]     = useState([]);
@@ -151,7 +192,6 @@ export default function App() {
   const [deleteStatus,  setDeleteStatus]  = useState(""); // "", "loading", "ok", "error:..."
 
   // ── Chat ──────────────────────────────────────────────────────────────────────
-  const [provider, setProvider]         = useState("gemini");
   const [chatInput, setChatInput]       = useState("");
   // Historial inicializado desde localStorage (memoria persistente entre sesiones).
   // Sanitiza los datos cargados: solo acepta campos primitivos conocidos.
@@ -190,10 +230,36 @@ export default function App() {
   const [showSettings, setShowSettings]   = useState(false);
   const [settingsTab, setSettingsTab]     = useState("keys"); // keys | models | params
   const [config, setConfig]               = useState({});
-  const [apiKeys, setApiKeys]             = useState({ GEMINI_API_KEY:"", ANTHROPIC_API_KEY:"", GROQ_API_KEY:"" });
-  const [modelInputs, setModelInputs]     = useState({ GEMINI_MODEL:"", GROQ_MODEL:"", CLAUDE_MODEL:"", OLLAMA_MODEL:"", LM_STUDIO_MODEL:"" });
+  const [configDraft, setConfigDraft]     = useState({});
   const [savingConfig, setSavingConfig]   = useState(false);
   const [configMsg, setConfigMsg]         = useState("");
+  const [configLoaded, setConfigLoaded]   = useState(false);
+  const configRequestRef = useRef(0);
+  const provider = configDraft.DEFAULT_PROVIDER?.value ?? (config.DEFAULT_PROVIDER || "gemini");
+  const apiKeys = Object.fromEntries(
+    Object.keys(API_KEY_FLAGS).map(key => [key, configDraft[key]?.value ?? ""]),
+  );
+  const modelInputs = Object.fromEntries(
+    MODEL_CONFIG_FIELDS.map(key => [key, configDraft[key]?.value ?? (config[key] || "")]),
+  );
+
+  const editConfig = (key, value) => {
+    // La identidad de cada edición permite conservar las hechas durante un guardado.
+    setConfigDraft(prev => ({ ...prev, [key]: { value } }));
+    setConfigMsg("");
+  };
+  const fetchConfig = useCallback(async () => {
+    const requestId = ++configRequestRef.current;
+    try {
+      const response = await fetch(`${API}/api/config`);
+      if (!response.ok) return;
+      const saved = await response.json();
+      if (requestId !== configRequestRef.current) return;
+      setConfig(saved);
+      setConfigLoaded(true);
+    } catch { /* El modal permite reintentar si la configuración sigue sin cargar. */ }
+  }, []);
+
   const [testingProvider, setTestingProvider] = useState(null);   // id del provider en prueba
   const [testResults, setTestResults]         = useState({});     // { gemini: {ok,response,error}, … }
   const [showKeys, setShowKeys]           = useState({});
@@ -206,6 +272,11 @@ export default function App() {
   const [ollamaLoading, setOllamaLoading] = useState(false);
   const [lmStudioModels, setLmStudioModels] = useState([]);
   const [lmStudioLoading, setLmStudioLoading] = useState(false);
+  const [llamaCppModels, setLlamaCppModels] = useState([]);
+  const [llamaCppLoading, setLlamaCppLoading] = useState(false);
+  // Modelos cloud consultados a la API de cada proveedor: { gemini: [...], … }
+  const [cloudModels, setCloudModels]     = useState({});
+  const [cloudLoading, setCloudLoading]   = useState(null);   // id del proveedor consultándose
 
   const fetchOllamaModels = async () => {
     setOllamaLoading(true);
@@ -233,6 +304,35 @@ export default function App() {
       setConfigMsg(localModelError("LM Studio", null, error.message));
     }
     finally { setLmStudioLoading(false); }
+  };
+
+  const fetchLlamaCppModels = async () => {
+    setLlamaCppLoading(true);
+    try {
+      const r = await fetch(`${API}/api/llamacpp/models`);
+      const d = await r.json();
+      setLlamaCppModels(d.ok ? (d.models || []) : []);
+      if (!r.ok || !d.ok) setConfigMsg(localModelError("llama.cpp", d));
+    } catch (error) {
+      setLlamaCppModels([]);
+      setConfigMsg(localModelError("llama.cpp", null, error.message));
+    }
+    finally { setLlamaCppLoading(false); }
+  };
+
+  // Consulta los modelos de chat disponibles para la API key (Gemini/Groq/Claude).
+  // Si falla, el backend devuelve la lista estática y se muestra el motivo.
+  const fetchCloudModels = async (providerId) => {
+    setCloudLoading(providerId);
+    try {
+      const r = await fetch(`${API}/api/models/${providerId}`);
+      const d = await r.json();
+      if (d.ok) setCloudModels(prev => ({ ...prev, [providerId]: d.models || [] }));
+      else setConfigMsg(`${providerId}: ${d.error || "No se pudo consultar la API."} Se muestran los modelos conocidos.`);
+    } catch (error) {
+      setConfigMsg(`${providerId}: ${error.message}`);
+    }
+    finally { setCloudLoading(null); }
   };
 
   // ── Init ──────────────────────────────────────────────────────────────────────
@@ -288,18 +388,21 @@ export default function App() {
     fetchConfig();
     fetchOllamaModels();
     fetchLmStudioModels();
+    fetchLlamaCppModels();
     return () => {
       if (wsRetryTimer.current) clearTimeout(wsRetryTimer.current);
       if (flushTimer.current) clearTimeout(flushTimer.current);
       ws.current?.close();
+      filesAbortRef.current?.abort();
+      timelineAbortRef.current?.abort();
     };
-  }, [connectWs]);
+  }, [connectWs, fetchConfig]);
 
   // Vuelca refs → estado (llamado por timer periódico y al finalizar)
   const flushToState = useCallback(() => {
     flushTimer.current = null;
     setAllFiles([...allFilesRef.current]);
-    setFolders({...foldersRef.current});
+    setFoldersView({ map: { ...foldersRef.current } });
   }, []);
 
   const scheduleFlush = useCallback(() => {
@@ -308,14 +411,9 @@ export default function App() {
     }
   }, [flushToState]);
 
-  const loadScanFiles = useCallback(async (scanId, offset = 0) => {
-    if (!scanId) return;
-    const params = new URLSearchParams({
-      offset: String(offset),
-      limit: String(SCAN_PAGE_LIMIT),
-      sort: sortCol,
-      order: sortAsc ? "asc" : "desc",
-    });
+  // Parámetros de filtro compartidos por /files y /timeline (mismos filtros que la tabla)
+  const buildScanFilterParams = useCallback(() => {
+    const params = new URLSearchParams();
     if (nameFilterDeferred) params.set("query", nameFilterDeferred);
     if (activeCategory) params.set("category", activeCategory);
     if (selectedFolder) params.set("parent", selectedFolder);
@@ -323,32 +421,124 @@ export default function App() {
     if (atimeFilter > 0) {
       params.set("accessed_before", String(Math.floor(Date.now() / 1000 - atimeFilter)));
     }
+    return params;
+  }, [activeCategory, atimeFilter, nameFilterDeferred, selectedFolder, sizeFilter]);
+
+  // Identidad de los filtros activos construida SOLO con sus entradas (no con `accessed_before`,
+  // que depende de Date.now() y cambiaría en cada llamada). La usan por igual el memo
+  // `timelineKey` y `loadTimeline` al guardar el resultado, así que siempre coinciden.
+  const scanFilterKey = useMemo(
+    () => JSON.stringify([activeCategory, atimeFilter, nameFilterDeferred, selectedFolder, sizeFilter]),
+    [activeCategory, atimeFilter, nameFilterDeferred, selectedFolder, sizeFilter],
+  );
+
+  // Devuelve los datos de la página aplicada, o null si la petición falló,
+  // se canceló o quedó obsoleta (otra más reciente la reemplazó).
+  const loadScanFiles = useCallback(async (scanId, offset = 0) => {
+    if (!scanId) return null;
+    filesAbortRef.current?.abort();
+    const controller = new AbortController();
+    filesAbortRef.current = controller;
+    const reqId = ++filesReqIdRef.current;
+    const params = buildScanFilterParams();
+    params.set("offset", String(offset));
+    params.set("limit", String(SCAN_PAGE_LIMIT));
+    params.set("sort", sortCol);
+    params.set("order", sortAsc ? "asc" : "desc");
     try {
-      const response = await fetch(`${API}/api/scans/${scanId}/files?${params}`);
+      const response = await fetch(`${API}/api/scans/${scanId}/files?${params}`, { signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
+      if (reqId !== filesReqIdRef.current) return null;
       setAllFiles(data.files || []);
       setFileTotal(data.total || 0);
       setFileOffset(data.offset || 0);
+      return data;
     } catch (error) {
+      if (error?.name === "AbortError" || reqId !== filesReqIdRef.current) return null;
       setStatusDot("warn");
       setStatusMsg(`No se pudo cargar el índice: ${error.message}`);
+      return null;
+    } finally {
+      if (filesAbortRef.current === controller) filesAbortRef.current = null;
     }
-  }, [
-    activeCategory,
-    atimeFilter,
-    nameFilterDeferred,
-    selectedFolder,
-    sizeFilter,
-    sortAsc,
-    sortCol,
-  ]);
+  }, [buildScanFilterParams, sortAsc, sortCol]);
+
+  const loadTimeline = useCallback(async (scanId) => {
+    if (!scanId) return;
+    timelineAbortRef.current?.abort();
+    const controller = new AbortController();
+    timelineAbortRef.current = controller;
+    const reqId = ++timelineReqIdRef.current;
+    const params = buildScanFilterParams();
+    // Clave escaneo+filtros de esta petición, a partir de las entradas de los filtros
+    // (no de `accessed_before`, que lleva marca de tiempo): ver `scanFilterKey`.
+    const key = `${scanId}|${scanFilterKey}`;
+    params.set("now", String(Math.floor(TIMELINE_NOW_MS / 1000)));
+    setTimelineLoading(true);
+    setTimelineError("");
+    try {
+      const response = await fetch(`${API}/api/scans/${scanId}/timeline?${params}`, { signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (reqId !== timelineReqIdRef.current) return;
+      setTimelineData({
+        key,
+        scan_id: data.scan_id || scanId,
+        total_count: data.total_count || 0,
+        total_bytes: data.total_bytes || 0,
+        buckets: Array.isArray(data.buckets) ? data.buckets : [],
+      });
+    } catch (error) {
+      if (error?.name === "AbortError" || reqId !== timelineReqIdRef.current) return;
+      setTimelineData(null);
+      setTimelineError(error.message || "Error desconocido");
+    } finally {
+      if (reqId === timelineReqIdRef.current) setTimelineLoading(false);
+      if (timelineAbortRef.current === controller) timelineAbortRef.current = null;
+    }
+  }, [buildScanFilterParams, scanFilterKey]);
+
+  // Cancela cualquier petición en curso al índice y descarta sus respuestas.
+  const abortIndexRequests = () => {
+    filesAbortRef.current?.abort();
+    filesAbortRef.current = null;
+    filesReqIdRef.current++;
+    timelineAbortRef.current?.abort();
+    timelineAbortRef.current = null;
+    timelineReqIdRef.current++;
+  };
 
   useEffect(() => {
     if (!activeScanId || scanning) return undefined;
     const timer = setTimeout(() => loadScanFiles(activeScanId, 0), 0);
     return () => clearTimeout(timer);
   }, [activeScanId, loadScanFiles, scanning]);
+
+  const serverTimeline = viewMode === "timeline" && !!activeScanId && !scanning;
+  useEffect(() => {
+    if (!serverTimeline) return undefined;
+    const timer = setTimeout(() => loadTimeline(activeScanId), 0);
+    return () => {
+      clearTimeout(timer);
+      timelineAbortRef.current?.abort();
+    };
+  }, [activeScanId, loadTimeline, serverTimeline]);
+
+  // Clave escaneo+filtros actual: mientras la línea de tiempo cargada no la cumpla (p. ej. antes
+  // de la primera petición) se muestra el estado de carga en lugar de "Ningún archivo coincide…".
+  const timelineKey = `${activeScanId}|${scanFilterKey}`;
+  const timelineCurrent = timelineData?.scan_id === activeScanId ? timelineData : null;
+  const timelineStale = timelineData?.key !== timelineKey;
+
+  // Último estado/funciones para código asíncrono de larga duración (p. ej. tras eliminar),
+  // evitando closures obsoletos sobre página actual, escaneo activo, filtros, etc.
+  const latestRef = useRef({});
+  useEffect(() => {
+    latestRef.current = {
+      activeScanId, fileOffset, scanning, viewMode, targetPath, loadScanFiles, loadTimeline,
+    };
+  });
 
   const handleMsg = (m) => {
     const t = m.type;
@@ -358,9 +548,17 @@ export default function App() {
       categoryTotalsRef.current = {};
       scannedFilesRef.current = 0;
       foldersRef.current  = {};
+      scanRootRef.current = m.root ?? null;
+      scanIdRef.current = m.scan_id || "";
+      scanInProgressRef.current = true;
+      scanHistoryTimeRef.current = null;
+      duplicatesRef.current = [];
+      folderIndexRef.current = null;
       if (flushTimer.current) { clearTimeout(flushTimer.current); flushTimer.current = null; }
+      abortIndexRequests();
+      setTimelineData(null); setTimelineError(""); setTimelineLoading(false);
       setScanning(true); setProgress(0);
-      setAllFiles([]); setFolders({});
+      setAllFiles([]); setFoldersView({ map: {} });
       setActiveScanId(m.scan_id || "");
       setFileOffset(0); setFileTotal(0); setIndexedFileCount(0);
       setSummary(null); setShowSummary(false); setDuplicates([]);
@@ -368,9 +566,17 @@ export default function App() {
       setStatusDot("scanning");
       setStatusMsg(`Escaneando…  ${m.root || targetPath}`);
       setStatusStats("");
+    } else if (t === "deleted") {
+      if (m.scan_id !== scanIdRef.current) return;
+      applyDeletedTotals(m.path, null, m);
+      if (!scanInProgressRef.current) {
+        updateScanHistoryAfterDelete(m);
+        void refreshAfterDelete(m.scan_id);
+      }
     } else if (t === "folder") {
       // Mutar ref directamente — sin spread del objeto completo
       const ex = foldersRef.current[m.path];
+      folderIndexRef.current?.invalidate();
       foldersRef.current[m.path] = {
         ...m,
         size:       (ex?.size       || 0) + (m.size       || 0),
@@ -409,22 +615,28 @@ export default function App() {
       // Flush final garantizado antes de marcar como terminado
       if (flushTimer.current) { clearTimeout(flushTimer.current); flushTimer.current = null; }
       setAllFiles([...allFilesRef.current]);
-      setFolders({...foldersRef.current});
+      setFoldersView({ map: { ...foldersRef.current } });
+      scanInProgressRef.current = false;
       setScanning(false); setProgress(100);
       setActiveScanId(m.scan_id || activeScanId);
       setIndexedFileCount(m.files_scanned ?? scannedFilesRef.current);
       const dups = Array.isArray(m.duplicates) ? m.duplicates : [];
+      duplicatesRef.current = dups;
       setDuplicates(dups);
       const errorCount = m.error_count ?? m.errors ?? 0;
       const excludedCount = m.excluded_count ?? 0;
-      const hasWarnings = errorCount > 0 || excludedCount > 0;
+      // Las exclusiones de carpetas del sistema (Windows, Recovery, $*) son normales
+      // y solo informativas; únicamente los accesos fallidos cuentan como aviso.
+      const hasWarnings = errorCount > 0;
+      const elapsedTxt = `${m.elapsed?.toFixed(1)}s`;
+      const excludedTxt = excludedCount > 0
+        ? `${excludedCount} carpeta(s) del sistema excluida(s)`
+        : "";
       setStatusDot(hasWarnings ? "warn" : "ok");
       setStatusMsg(
-        errorCount > 0
-          ? `Completado en ${m.elapsed?.toFixed(1)}s — ⚠ ${errorCount} acceso(s) fallido(s)`
-          : excludedCount > 0
-            ? `Completado en ${m.elapsed?.toFixed(1)}s — ${excludedCount} carpeta(s) del sistema excluida(s)`
-          : `✓ Completado en ${m.elapsed?.toFixed(1)}s`
+        hasWarnings
+          ? `Completado en ${elapsedTxt} — ⚠ ${errorCount} acceso(s) fallido(s)${excludedTxt ? ` · ${excludedTxt}` : ""}`
+          : `✓ Completado en ${elapsedTxt}${excludedTxt ? ` — ${excludedTxt}` : ""}`
       );
       setStatusStats("");
       setSummary({
@@ -436,26 +648,25 @@ export default function App() {
       });
       setShowSummary(true);
       // Guardar en historial de escaneos (con resumen de carpetas y categorías)
+      const entry = {
+        path:       targetPath,
+        ts:         Date.now(),
+        files:      m.files_scanned ?? scannedFilesRef.current,
+        bytes:      m.total_bytes || 0,
+        categories: { ...categoryTotalsRef.current },
+        topFolders: scanHistoryTopFolders(),
+      };
+      scanHistoryTimeRef.current = entry.ts;
       setScanHistory(prev => {
-        const entry = {
-          path:       targetPath,
-          ts:         Date.now(),
-          files:      m.files_scanned ?? scannedFilesRef.current,
-          bytes:      m.total_bytes || 0,
-          categories: { ...categoryTotalsRef.current },
-          topFolders: Object.values(foldersRef.current)
-            .sort((a,b) => b.size - a.size).slice(0, 50)
-            .map(f => ({ path: f.path, name: f.name || f.path.split(/[\\/]/).pop(), size: f.size, file_count: f.file_count })),
-        };
         const next = [entry, ...prev.filter(e => e.path !== targetPath)].slice(0, SCAN_HISTORY_MAX);
         localStorage.setItem(SCAN_HISTORY_KEY, JSON.stringify(next));
         return next;
       });
       // Toast de finalización
       if (hasWarnings) {
-        emitToast({ id: nextToastId(), msg: `Escaneo completado con ${errorCount} error(es) y ${excludedCount} exclusión(es)`, type: "warning", duration: 4000 });
+        emitToast({ id: nextToastId(), msg: `Escaneo completado con ${errorCount} acceso(s) fallido(s)${excludedTxt ? ` (${excludedTxt})` : ""}`, type: "warning", duration: 4000 });
       } else {
-        emitToast({ id: nextToastId(), msg: `✓ Escaneo completado en ${m.elapsed?.toFixed(1)}s`, type: "success", duration: 3500 });
+        emitToast({ id: nextToastId(), msg: `✓ Escaneo completado en ${elapsedTxt}${excludedTxt ? ` — ${excludedTxt}` : ""}`, type: "success", duration: 3500 });
       }
     }
   };
@@ -474,6 +685,7 @@ export default function App() {
 
   const cancelScan = () => {
     ws.current?.send(JSON.stringify({ action:"cancel" }));
+    scanInProgressRef.current = false;
     setScanning(false);
     setStatusDot("idle");
     setStatusMsg("Escaneo cancelado.");
@@ -487,36 +699,168 @@ export default function App() {
     } catch { /* El panel de disco puede no estar disponible durante el arranque. */ }
   };
 
-  // ── Config ────────────────────────────────────────────────────────────────────
-  const fetchConfig = async () => {
-    try {
-      const r = await fetch(`${API}/api/config`);
-      if (r.ok) {
-        const d = await r.json();
-        setConfig(d);
-        if (d.DEFAULT_PROVIDER) setProvider(d.DEFAULT_PROVIDER);
-        setModelInputs({
-          GEMINI_MODEL:  d.GEMINI_MODEL  || "",
-          GROQ_MODEL:    d.GROQ_MODEL    || "",
-          CLAUDE_MODEL:  d.CLAUDE_MODEL  || "",
-          OLLAMA_MODEL:  d.OLLAMA_MODEL  || "",
-          LM_STUDIO_MODEL: d.LM_STUDIO_MODEL || "",
-        });
-      }
-    } catch { /* La configuración se carga de forma tolerante al fallo. */ }
+  // ── Eliminación ───────────────────────────────────────────────────────────────
+  // Recarga la página actual del índice tras eliminar. Si queda vacía (p. ej. se borró una
+  // carpeta con muchas filas) salta a la última página válida según `total`, o a 0 si no
+  // queda nada. Lee el estado más reciente vía latestRef (esto corre tras varios `await`).
+  const reloadFilesAfterDelete = async () => {
+    const { activeScanId: scanId, fileOffset: offset, loadScanFiles: load } = latestRef.current;
+    if (!scanId) return;
+    const page = await load(scanId, offset);
+    if (!page || (page.files || []).length > 0) return;
+    const total = page.total || 0;
+    const lastOffset = total > 0 ? Math.floor((total - 1) / SCAN_PAGE_LIMIT) * SCAN_PAGE_LIMIT : 0;
+    if (lastOffset !== (page.offset || 0)) {
+      const cur = latestRef.current;
+      if (cur.activeScanId === scanId) await cur.loadScanFiles(scanId, lastOffset);
+    }
   };
+
+  const refreshAfterDelete = async (scanId) => {
+    const { targetPath: diskPath } = latestRef.current;
+    void fetchDiskInfo(diskPath);
+    if (!scanId) return;
+    await reloadFilesAfterDelete();
+    const cur = latestRef.current;
+    if (cur.viewMode === "timeline" && scanIdRef.current === scanId) cur.loadTimeline(scanId);
+  };
+
+  const scanHistoryTopFolders = () => topFoldersBySize(foldersRef.current, 50)
+    .map(f => ({ path: f.path, name: f.name || f.path.split(/[\\/]/).pop(), size: f.size, file_count: f.file_count }));
+
+  const updateScanHistoryAfterDelete = (m) => {
+    const ts = scanHistoryTimeRef.current;
+    if (ts === null) return;
+    const categories = { ...categoryTotalsRef.current };
+    const topFolders = scanHistoryTopFolders();
+    setScanHistory(prev => {
+      const next = prev.map(entry => entry.ts === ts ? {
+        ...entry,
+        files: Math.max(0, entry.files - m.removed),
+        bytes: Math.max(0, entry.bytes - m.removed_bytes),
+        categories,
+        topFolders,
+      } : entry);
+      localStorage.setItem(SCAN_HISTORY_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  // Ajusta carpetas (estado + ref), resumen y totales sin volver a escanear.
+  // `resp` es la respuesta del backend: removed (filas) y removed_bytes (bytes) del índice;
+  // si faltan (backend antiguo) se usa el tamaño del elemento eliminado (archivo: 1 fila).
+  const applyDeletedTotals = (deletedPath, file, resp) => {
+    const exactKey = findFolderKeyExact(foldersRef.current, deletedPath);
+    const exactFolder = exactKey === undefined ? null : foldersRef.current[exactKey];
+    const fallbackBytes = exactFolder ? exactFolder.size : file?.size;
+    const fallbackFiles = exactFolder ? exactFolder.file_count : 1;
+    const bytes = Number.isFinite(resp?.removed_bytes) ? resp.removed_bytes : fallbackBytes;
+    const files = Number.isFinite(resp?.removed) ? resp.removed : fallbackFiles;
+    const knownBytes = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
+    const knownFiles = Number.isFinite(files) ? Math.max(0, files) : 0;
+    const keep = entry => !isPathWithin(entry.path, deletedPath);
+    allFilesRef.current = allFilesRef.current.filter(keep);
+    setAllFiles(prev => prev.filter(keep));
+    setSelectedFolder(prev => isPathWithin(prev, deletedPath) ? "" : prev);
+    setSelectedPath(prev => isPathWithin(prev, deletedPath) ? "" : prev);
+    scannedFilesRef.current = Math.max(0, scannedFilesRef.current - knownFiles);
+    setIndexedFileCount(prev => Math.max(0, prev - knownFiles));
+
+    const categoryBytes = resp?.categories ?? (file?.category && !exactFolder ? { [file.category]: knownBytes } : {});
+    for (const [category, size] of Object.entries(categoryBytes)) {
+      if (category in categoryTotalsRef.current) {
+        categoryTotalsRef.current[category] = Math.max(0, categoryTotalsRef.current[category] - size);
+      }
+    }
+    const categories = { ...categoryTotalsRef.current };
+
+    const duplicates = duplicatesRef.current
+      .map(group => ({ ...group, paths: group.paths.filter(path => !isPathWithin(path, deletedPath)) }))
+      .filter(group => group.paths.length >= 2);
+    duplicatesRef.current = duplicates;
+    setDuplicates(duplicates);
+
+    // Ancestros por la cadena de padres (O(profundidad)) y mutación del acumulador en sitio, sin
+    // recorrer ni copiar todas las carpetas; los descendientes solo se buscan si se borra una carpeta.
+    folderIndexRef.current ??= createFolderIndex();
+    const { folders: nextFolders, removedFolders, updatedFolders } = applyDeleteToFoldersInPlace(
+      foldersRef.current, deletedPath, knownBytes, knownFiles,
+      { index: folderIndexRef.current, isFile: !(resp?.is_folder || exactFolder), scanRoot: scanRootRef.current },
+    );
+    if (removedFolders > 0 || updatedFolders > 0) setFoldersView({ map: nextFolders });
+    setHeavyFolders(prev => prev.filter(keep));
+    setSummary(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        files: Math.max(0, (prev.files || 0) - knownFiles),
+        folders: Math.max(0, (prev.folders || 0) - removedFolders),
+        totalBytes: Math.max(0, (prev.totalBytes || 0) - knownBytes),
+        duplicates: duplicates.length,
+        categories,
+      };
+    });
+  };
+
+  const confirmDelete = async () => {
+    const target = deleteConfirm;
+    if (!target) return;
+    setDeleteStatus("loading");
+    const endpoint = target.mode === "permanent" ? "/api/delete-permanent" : "/api/trash";
+    try {
+      const r = await fetch(`${API}${endpoint}`, {
+        method: "POST", headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ path: target.file.path }),
+      });
+      const d = await r.json();
+      if (!d.ok) {
+        setDeleteStatus(`error:${d.error || "Error desconocido"}`);
+        return;
+      }
+      setDeleteStatus("ok");
+      setTimeout(() => setDeleteConfirm(null), 1200);
+      const scanId = r.headers.get("X-Scan-Id");
+      if (scanId && scanId !== scanIdRef.current) return;
+      // El WebSocket aplica el borrado en el mismo orden que los lotes de escaneo.
+      if (r.headers.get("X-Scan-Delete-Streamed") === "true") return;
+      applyDeletedTotals(target.file.path, target.file, d);
+      if (!scanInProgressRef.current) await refreshAfterDelete(scanIdRef.current);
+    } catch (e) {
+      setDeleteStatus(`error:${e.message}`);
+    }
+  };
+
+  // ── Config ────────────────────────────────────────────────────────────────────
+  // Si la carga inicial falló (p. ej. el backend aún arrancaba), reintentar al abrir Ajustes.
+  // Solo se vuelve a ejecutar al abrir/cerrar el modal o al cargar con éxito: sin bucle de reintentos.
+  useEffect(() => {
+    if (showSettings && !configLoaded) fetchConfig();
+  }, [showSettings, configLoaded, fetchConfig]);
 
   const saveConfig = async () => {
     setSavingConfig(true); setConfigMsg("");
     try {
-      const body = { ...apiKeys, ...modelInputs, DEFAULT_PROVIDER: provider };
-      Object.keys(body).forEach(k => { if (!body[k]) delete body[k]; });
+      const body = {};
+      for (const [key, { value }] of Object.entries(configDraft)) {
+        // Para estos campos, una edición vacía restablece el modelo o la URL automática.
+        if (RESETTABLE_CONFIG_FIELDS.has(key)) body[key] = value.trim();
+        else if (value) body[key] = value;
+      }
       const r = await fetch(`${API}/api/config`, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify(body),
       });
-      if (r.ok) { setConfigMsg("✓ Guardado"); fetchConfig(); }
-      else setConfigMsg("✗ Error");
+      if (r.ok) {
+        const saved = Object.fromEntries(Object.entries(body).map(([key, value]) =>
+          API_KEY_FLAGS[key] ? [API_KEY_FLAGS[key], true] : [key, value],
+        ));
+        setConfig(prev => ({ ...prev, ...saved }));
+        setConfigDraft(prev => Object.fromEntries(Object.entries(prev).filter(([key, entry]) =>
+          entry !== configDraft[key],
+        )));
+        setConfigMsg("✓ Guardado");
+        fetchConfig();
+      } else setConfigMsg("✗ Error");
     } catch (e) { setConfigMsg(`✗ ${e.message}`); }
     finally { setSavingConfig(false); }
   };
@@ -572,11 +916,14 @@ export default function App() {
     });
   }, [_filteredOnly, activeScanId, scanning, sortCol, sortAsc]);
 
-  const sortedFolders = useMemo(() =>
-    Object.values(folders || {}).sort((a, b) => b.size - a.size),
-  [folders]);
+  // Solo las carpetas más grandes (las vistas usan como mucho 200): selección O(n) en lugar de
+  // ordenar cientos de miles de entradas tras cada eliminación o volcado del escaneo.
+  const sortedFolders = useMemo(
+    () => topFoldersBySize(foldersView.map, SIDEBAR_FOLDER_LIMIT),
+    [foldersView],
+  );
 
-  const topFolders = useMemo(() => sortedFolders.slice(0, 200), [sortedFolders]);
+  const topFolders = sortedFolders;
 
   // ── Chat ──────────────────────────────────────────────────────────────────────
   // Refs para evitar closures stale en la función async de larga duración
@@ -1257,7 +1604,17 @@ export default function App() {
           {/* ── Timeline view ── */}
           {viewMode === "timeline" && (
             <div className="flex-1 overflow-hidden">
-              <Timeline files={filteredFiles} C={C} />
+              {serverTimeline ? (
+                <Timeline
+                  buckets={timelineCurrent?.buckets ?? EMPTY_BUCKETS}
+                  totalBytes={timelineCurrent?.total_bytes ?? 0}
+                  loading={timelineLoading || timelineStale}
+                  error={timelineError}
+                  C={C}
+                />
+              ) : (
+                <Timeline files={filteredFiles} C={C} />
+              )}
             </div>
           )}
 
@@ -1474,7 +1831,7 @@ export default function App() {
             </div>
             <div className="flex items-center gap-1">
               {/* Selector proveedor compacto */}
-              <select value={provider} onChange={e => setProvider(e.target.value)}
+              <select value={provider} onChange={e => editConfig("DEFAULT_PROVIDER", e.target.value)}
                       className="text-[10px] px-2 py-1 rounded-lg outline-none"
                       style={{ background: C.bgCard2, color: C.textSec, border:`1px solid ${C.border}` }}>
                 {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
@@ -1498,9 +1855,9 @@ export default function App() {
           {/* Barra del modelo activo */}
           <div className="px-3 pb-2 flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ background: { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981", lmstudio:"#a78bfa" }[provider] || C.green }} />
+                  style={{ background: PROVIDER_COLORS[provider] || C.green }} />
             <span className="text-[9px] font-mono truncate" style={{ color: C.textMuted }}>
-              {config[`${provider==="gemini"?"GEMINI":provider==="groq"?"GROQ":provider==="claude"?"CLAUDE":provider==="ollama"?"OLLAMA":"LM_STUDIO"}_MODEL`] || provider}
+              {config[PROVIDER_MODEL_KEYS[provider]] || provider}
             </span>
             <div className="flex items-center gap-1.5 ml-auto shrink-0">
               {/* Indicador de historial persistente */}
@@ -1530,22 +1887,30 @@ export default function App() {
           showSettings={showSettings}
           setShowSettings={setShowSettings}
           apiKeys={apiKeys}
-          setApiKeys={setApiKeys}
+          editConfig={editConfig}
           showKeys={showKeys}
           setShowKeys={setShowKeys}
 
           provider={provider}
-          setProvider={setProvider}
           fetchOllamaModels={fetchOllamaModels}
           ollamaModels={ollamaModels}
           ollamaLoading={ollamaLoading}
           fetchLmStudioModels={fetchLmStudioModels}
           lmStudioModels={lmStudioModels}
           lmStudioLoading={lmStudioLoading}
+          fetchLlamaCppModels={fetchLlamaCppModels}
+          llamaCppModels={llamaCppModels}
+          llamaCppLoading={llamaCppLoading}
+          fetchCloudModels={fetchCloudModels}
+          cloudModels={cloudModels}
+          cloudLoading={cloudLoading}
 
           config={config}
+          configLoaded={configLoaded}
+          reloadConfig={fetchConfig}
           savingConfig={savingConfig}
-          configMsg={configMsg}
+          configMsg={configMsg === "✓ Guardado" && Object.keys(configDraft).length
+            ? "✓ Guardado · Hay cambios pendientes" : configMsg}
           testingProvider={testingProvider}
           testResults={testResults}
           saveConfig={saveConfig}
@@ -1558,7 +1923,6 @@ export default function App() {
           modelSearch={modelSearch}
           setModelSearch={setModelSearch}
           modelInputs={modelInputs}
-          setModelInputs={setModelInputs}
           temperature={temperature}
           setTemperature={setTemperature}
           maxTokens={maxTokens}
@@ -1616,8 +1980,7 @@ export default function App() {
             );
             const isUser = msg.role === "user";
             const msgProvider = msg.provider || provider;
-            const PROV_COLORS = { gemini:"#4285f4", groq:"#f55036", claude:"#d97706", ollama:"#10b981", lmstudio:"#a78bfa" };
-            const provClr = PROV_COLORS[msgProvider] || C.green;
+            const provClr = PROVIDER_COLORS[msgProvider] || C.green;
             // Limpiar instrucciones [SCAN:...] del texto visible
             const visibleContent = msg.content?.replace(/\[SCAN:[^\]]+\]/g, "").trim();
             return (
@@ -1886,27 +2249,7 @@ export default function App() {
               {deleteStatus !== "ok" && (
                 <button
                   disabled={deleteStatus === "loading"}
-                  onClick={async () => {
-                    setDeleteStatus("loading");
-                    const endpoint = deleteConfirm.mode === "permanent" ? "/api/delete-permanent" : "/api/trash";
-                    try {
-                      const r = await fetch(`${API}${endpoint}`, {
-                        method: "POST", headers: { "Content-Type":"application/json" },
-                        body: JSON.stringify({ path: deleteConfirm.file.path }),
-                      });
-                      const d = await r.json();
-                      if (d.ok) {
-                        setDeleteStatus("ok");
-                        // Quitar el archivo de la lista local
-                        setAllFiles(prev => prev.filter(f => f.path !== deleteConfirm.file.path));
-                        setTimeout(() => setDeleteConfirm(null), 1200);
-                      } else {
-                        setDeleteStatus(`error:${d.error || "Error desconocido"}`);
-                      }
-                    } catch (e) {
-                      setDeleteStatus(`error:${e.message}`);
-                    }
-                  }}
+                  onClick={confirmDelete}
                   className="px-3 py-1.5 rounded text-[11px] font-semibold"
                   style={{ background: deleteConfirm.mode === "permanent" ? C.red : C.amber,
                            color: "#fff", opacity: deleteStatus === "loading" ? 0.6 : 1 }}>

@@ -7,8 +7,9 @@ from collections.abc import Iterable
 from .base import AIProvider
 
 
-PROVIDER_IDS = ("gemini", "groq", "claude", "ollama", "lmstudio")
-LOCAL_PROVIDER_IDS = frozenset({"ollama", "lmstudio"})
+PROVIDER_IDS = ("gemini", "groq", "claude", "ollama", "lmstudio", "llamacpp")
+LOCAL_PROVIDER_IDS = frozenset({"ollama", "lmstudio", "llamacpp"})
+CLOUD_PROVIDER_IDS = ("gemini", "groq", "claude")
 
 
 def create_provider(provider_id: str) -> AIProvider:
@@ -35,6 +36,10 @@ def create_provider(provider_id: str) -> AIProvider:
         from .lmstudio import LMStudioProvider
 
         return LMStudioProvider(cfg.LM_STUDIO_MODEL)
+    if provider_id == "llamacpp":
+        from .llamacpp import LlamaCppProvider
+
+        return LlamaCppProvider(cfg.LLAMACPP_MODEL)
     raise ValueError(f"Proveedor desconocido: {provider_id}")
 
 

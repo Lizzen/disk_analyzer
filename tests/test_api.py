@@ -110,6 +110,18 @@ class TestProvidersStatus:
         known = {"gemini", "groq", "claude", "ollama", "lmstudio"}
         assert len(known & set(data.keys())) > 0
 
+    def test_local_servers_are_not_contacted(self):
+        """conftest bloquea la red: Ollama, LM Studio y llama.cpp (9931/8080)
+        aparecen como no arrancados aunque haya servidores reales en la máquina."""
+        import httpx
+
+        with pytest.raises(httpx.ConnectError):
+            httpx.get("http://127.0.0.1:11434/api/tags")
+        data = client.get("/api/providers/status").json()
+        for pid in ("ollama", "lmstudio", "llamacpp"):
+            assert data[pid]["available"] is False
+            assert data[pid]["error_code"] == "service_unavailable", data[pid]
+
 
 # ── /api/ollama/models ────────────────────────────────────────────────────────
 

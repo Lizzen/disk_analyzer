@@ -1,4 +1,4 @@
-"""Validación manual de Ollama y LM Studio, activos o detenidos."""
+"""Validación manual de Ollama, LM Studio y llama.cpp, activos o detenidos."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from chatbot.providers.base import Message
+from chatbot.providers.llamacpp import LlamaCppProvider
 from chatbot.providers.local_http import local_error_code
 from chatbot.providers.lmstudio import LMStudioProvider
 from chatbot.providers.ollama import OllamaProvider
@@ -20,13 +21,15 @@ from chatbot.providers.ollama import OllamaProvider
 def build_provider(provider_id: str, model: str):
     if provider_id == "ollama":
         return OllamaProvider(model=model) if model else OllamaProvider()
+    if provider_id == "llamacpp":
+        return LlamaCppProvider(model=model)
     return LMStudioProvider(model=model)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("provider", choices=("ollama", "lmstudio"))
-    parser.add_argument("--model", default="", help="Modelo a validar; LM Studio usa el primero si se omite.")
+    parser.add_argument("provider", choices=("ollama", "lmstudio", "llamacpp"))
+    parser.add_argument("--model", default="", help="Modelo a validar; LM Studio y llama.cpp usan el cargado si se omite.")
     parser.add_argument("--expect", choices=("up", "down"), default="up")
     parser.add_argument("--send", action="store_true", help="Ejecuta además una generación corta.")
     args = parser.parse_args()

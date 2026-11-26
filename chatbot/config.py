@@ -11,7 +11,11 @@ Prioridad: variable de entorno > keyring > archivo de configuración > valor por
 
 import os
 import json
+import tempfile
+import time
 from pathlib import Path
+
+from chatbot.model_catalog import DEFAULT_MODELS, migrate_model, migrate_settings
 
 try:
     import keyring
@@ -27,6 +31,45 @@ _LEGACY_FILE = _CONFIG_DIR / "api_keys.json"   # archivo antiguo a migrar
 
 _KEYRING_SERVICE = "DiskAnalyzer"
 _KEY_NAMES = {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY"}
+
+# os.replace en Windows falla con PermissionError si otro proceso (antivirus,
+# indexador, otra instancia leyendo) tiene el destino abierto: se reintenta.
+_REPLACE_RETRIES = 10
+_REPLACE_RETRY_DELAY_S = 0.05
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Escribe ``text`` en ``path`` de forma atómica.
+
+    Se escribe en un temporal del mismo directorio, se fuerza a disco y se
+    sustituye el destino con os.replace: si el proceso muere a mitad, el
+    archivo anterior queda intacto (nunca truncado). Si falla, el temporal se
+    borra y se propaga la excepción.
+    """
+    path = Path(path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(_REPLACE_RETRIES):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == _REPLACE_RETRIES - 1:
+                    raise
+                time.sleep(_REPLACE_RETRY_DELAY_S)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _migrate_legacy() -> None:
@@ -47,7 +90,7 @@ def _migrate_legacy() -> None:
         if migrated:
             # Reescribir el archivo legacy sin las claves
             safe = {k: v for k, v in data.items() if k not in _KEY_NAMES}
-            _LEGACY_FILE.write_text(json.dumps(safe, indent=2), encoding="utf-8")
+            _atomic_write_text(_LEGACY_FILE, json.dumps(safe, indent=2))
     except Exception:
         pass
 
@@ -75,14 +118,30 @@ def _save_settings(data: dict) -> None:
     """Guarda ajustes no sensibles. Las claves NO se escriben en disco."""
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     safe = {k: v for k, v in data.items() if k not in _KEY_NAMES}
-    _CONFIG_FILE.write_text(json.dumps(safe, indent=2), encoding="utf-8")
+    _atomic_write_text(_CONFIG_FILE, json.dumps(safe, indent=2))
 
 
 # Migrar claves legacy al importar el módulo (operación idempotente)
 _migrate_legacy()
 
+def _migrate_saved_models(data: dict) -> dict:
+    """Sustituye en ``data`` los modelos cloud retirados por su reemplazo.
+
+    Si hay cambios se persisten (best effort) para que la UI muestre el modelo
+    nuevo. Devuelve ``{clave: (antes, después)}``.
+    """
+    changes = migrate_settings(data)
+    if changes:
+        try:
+            _save_settings(data)
+        except Exception:
+            pass
+    return changes
+
+
 # Cache en memoria
 _saved: dict = _load_saved()
+_migrate_saved_models(_saved)
 
 
 # ── Claves de API ─────────────────────────────────────────────────────────────
@@ -91,11 +150,27 @@ _saved: dict = _load_saved()
 DEFAULT_PROVIDER = _saved.get("DEFAULT_PROVIDER", "gemini")
 
 # ── Modelos por proveedor ─────────────────────────────────────────────────────
-GEMINI_MODEL  = _saved.get("GEMINI_MODEL",  "gemini-2.0-flash-lite")
-GROQ_MODEL    = _saved.get("GROQ_MODEL",    "llama-3.1-70b-versatile")
-CLAUDE_MODEL  = _saved.get("CLAUDE_MODEL",  "claude-haiku-4-5-20251001")
+DEFAULT_GEMINI_MODEL = DEFAULT_MODELS["gemini"]
+DEFAULT_GROQ_MODEL   = DEFAULT_MODELS["groq"]
+DEFAULT_CLAUDE_MODEL = DEFAULT_MODELS["claude"]
+
+
+def _effective_model(provider: str, key: str) -> str:
+    """Modelo cloud efectivo: el guardado (migrado) o el por defecto si falta,
+    está vacío o no es texto. Lo usan tanto los globales como get_config()."""
+    value = _saved.get(key)
+    return migrate_model(provider, value if isinstance(value, str) else "")
+
+
+GEMINI_MODEL  = _effective_model("gemini", "GEMINI_MODEL")
+GROQ_MODEL    = _effective_model("groq", "GROQ_MODEL")
+CLAUDE_MODEL  = _effective_model("claude", "CLAUDE_MODEL")
 OLLAMA_MODEL  = _saved.get("OLLAMA_MODEL",  "llama3.2")
 LM_STUDIO_MODEL = _saved.get("LM_STUDIO_MODEL", "")
+# llama.cpp (llama-server): "" = usar el modelo que tenga cargado el servidor;
+# URL "" = valor por defecto (http://127.0.0.1:9931) o variable LLAMACPP_URL.
+LLAMACPP_MODEL    = _saved.get("LLAMACPP_MODEL", "")
+LLAMACPP_BASE_URL = _saved.get("LLAMACPP_BASE_URL", "")
 
 # ── Comportamiento del chat ───────────────────────────────────────────────────
 MAX_HISTORY_MESSAGES = 20
@@ -126,13 +201,30 @@ def get_key(name: str) -> str:
 def set_keys(keys: dict[str, str], default_provider: str = "",
              gemini_model: str = "", groq_model: str = "",
              claude_model: str = "", ollama_model: str = "",
-             lm_studio_model: str = "") -> None:
+             lm_studio_model: str | None = None,
+             llamacpp_model: str | None = None,
+             llamacpp_base_url: str | None = None) -> None:
     """
     Guarda las claves y configuración.
     Las claves de API van al keyring; los ajustes de modelo/proveedor van al JSON.
+
+    Para los modelos de Gemini/Groq/Claude/Ollama un valor vacío significa
+    "no cambiar". ``lm_studio_model``, ``llamacpp_model`` y
+    ``llamacpp_base_url`` distinguen ambos casos porque en los servidores
+    locales el valor vacío tiene significado propio (modo automático = modelo
+    cargado; URL por defecto):
+
+    * ``None``: no modificar el valor guardado.
+    * ``""`` (o solo espacios): borrar el valor y volver al modo automático.
+    * cualquier otro texto: guardar ese valor (sin espacios sobrantes).
+
+    Los modelos cloud retirados se traducen a su sustituto actual.
     """
     global _saved, DEFAULT_PROVIDER, GEMINI_MODEL, GROQ_MODEL, CLAUDE_MODEL
-    global OLLAMA_MODEL, LM_STUDIO_MODEL
+    global OLLAMA_MODEL, LM_STUDIO_MODEL, LLAMACPP_MODEL, LLAMACPP_BASE_URL
+    gemini_model = migrate_model("gemini", gemini_model) if gemini_model else ""
+    groq_model = migrate_model("groq", groq_model) if groq_model else ""
+    claude_model = migrate_model("claude", claude_model) if claude_model else ""
     new_data = dict(_saved)
 
     for k, v in keys.items():
@@ -160,8 +252,15 @@ def set_keys(keys: dict[str, str], default_provider: str = "",
         new_data["CLAUDE_MODEL"] = claude_model
     if ollama_model:
         new_data["OLLAMA_MODEL"] = ollama_model
-    if lm_studio_model:
+    if lm_studio_model is not None:
+        lm_studio_model = lm_studio_model.strip()
         new_data["LM_STUDIO_MODEL"] = lm_studio_model
+    if llamacpp_model is not None:
+        llamacpp_model = llamacpp_model.strip()
+        new_data["LLAMACPP_MODEL"] = llamacpp_model
+    if llamacpp_base_url is not None:
+        llamacpp_base_url = llamacpp_base_url.strip().rstrip("/")
+        new_data["LLAMACPP_BASE_URL"] = llamacpp_base_url
 
     _save_settings(new_data)
     _saved = new_data
@@ -176,8 +275,12 @@ def set_keys(keys: dict[str, str], default_provider: str = "",
         CLAUDE_MODEL = claude_model
     if ollama_model:
         OLLAMA_MODEL = ollama_model
-    if lm_studio_model:
+    if lm_studio_model is not None:
         LM_STUDIO_MODEL = lm_studio_model
+    if llamacpp_model is not None:
+        LLAMACPP_MODEL = llamacpp_model
+    if llamacpp_base_url is not None:
+        LLAMACPP_BASE_URL = llamacpp_base_url
 
 
 def get_config() -> dict:
@@ -188,11 +291,13 @@ def get_config() -> dict:
         "ANTHROPIC_API_KEY": get_key("ANTHROPIC_API_KEY"),
         "GROQ_API_KEY":      get_key("GROQ_API_KEY"),
         "DEFAULT_PROVIDER":  _saved.get("DEFAULT_PROVIDER", "gemini"),
-        "GEMINI_MODEL":      _saved.get("GEMINI_MODEL",  "gemini-2.0-flash-lite"),
-        "GROQ_MODEL":        _saved.get("GROQ_MODEL",    "llama-3.1-70b-versatile"),
-        "CLAUDE_MODEL":      _saved.get("CLAUDE_MODEL",  "claude-haiku-4-5-20251001"),
+        "GEMINI_MODEL":      _effective_model("gemini", "GEMINI_MODEL"),
+        "GROQ_MODEL":        _effective_model("groq", "GROQ_MODEL"),
+        "CLAUDE_MODEL":      _effective_model("claude", "CLAUDE_MODEL"),
         "OLLAMA_MODEL":      _saved.get("OLLAMA_MODEL",  "llama3.2"),
         "LM_STUDIO_MODEL":   _saved.get("LM_STUDIO_MODEL", ""),
+        "LLAMACPP_MODEL":    _saved.get("LLAMACPP_MODEL", ""),
+        "LLAMACPP_BASE_URL": _saved.get("LLAMACPP_BASE_URL", ""),
     }
 
 

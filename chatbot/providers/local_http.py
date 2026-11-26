@@ -7,6 +7,7 @@ aplicación empaquetada.
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -65,6 +66,70 @@ def lm_studio_url() -> str:
         default_port=1234,
     )
     return base if base.lower().endswith("/v1") else f"{base}/v1"
+
+
+# llama-server cambió su puerto por defecto de 8080 a 9931 en octubre de 2026
+# (ggml-org/llama.cpp#30159); se prueba el antiguo si el nuevo no responde.
+LLAMACPP_DEFAULT_URL = "http://127.0.0.1:9931"
+LLAMACPP_LEGACY_URL = "http://127.0.0.1:8080"
+
+
+def _strip_v1(url: str) -> str:
+    url = url.rstrip("/")
+    return url[:-3].rstrip("/") if url.lower().endswith("/v1") else url
+
+
+def llamacpp_url(configured: str = "") -> str:
+    """URL raíz (sin ``/v1``) de llama-server.
+
+    Prioridad: ``LLAMACPP_URL``/``LLAMA_SERVER_URL`` > ajuste guardado >
+    ``http://127.0.0.1:9931``. Se acepta la URL con o sin ``/v1``.
+    """
+    base = env_url("LLAMACPP_URL", "LLAMA_SERVER_URL", default="", default_port=9931)
+    if not base:
+        value = (configured or "").strip()
+        if value and "://" not in value:
+            value = f"http://{value}"
+        base = value or LLAMACPP_DEFAULT_URL
+    return _strip_v1(base)
+
+
+def stream_openai_sse(response: Any, on_chunk: Any, service: str) -> str:
+    """Lee un stream SSE ``/v1/chat/completions`` y devuelve el texto completo.
+
+    Ignora ``reasoning_content`` (razonamiento) y eleva los errores que el
+    servidor envía dentro del stream (``data: {"error": ...}``).
+    """
+    full: list[str] = []
+    for raw_line in response.iter_lines():
+        if isinstance(raw_line, bytes):
+            raw_line = raw_line.decode("utf-8", errors="replace")
+        line = str(raw_line).strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("error"):
+            error = payload["error"]
+            detail = error.get("message", "") if isinstance(error, dict) else str(error)
+            raise RuntimeError(f"{service} devolvió un error: {detail}".rstrip(": "))
+        choices = payload.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            continue
+        delta = choices[0].get("delta") or {}
+        text = extract_openai_text(delta.get("content", "")) if isinstance(delta, dict) else ""
+        if text:
+            full.append(text)
+            if on_chunk:
+                on_chunk(text)
+    return "".join(full)
 
 
 def _part_image_data(part: dict[str, Any]) -> str | None:
@@ -209,6 +274,10 @@ def local_error_code(exc: BaseException) -> str:
         current = current.__cause__
 
     message = str(exc).lower()
+    if "cargando el modelo" in message:
+        return "model_loading"
+    if "no respondió a tiempo" in message or "no respondio a tiempo" in message:
+        return "timeout"
     if "modelo" in message and (
         "no está" in message or "no esta" in message or "ningún modelo" in message
     ):

@@ -22,6 +22,8 @@ from .local_http import (
 
 
 _DISCOVERY_TIMEOUT = 3.0
+# Tipos de la API nativa de LM Studio (/api/v0/models) que no sirven para chat.
+_EMBEDDING_TYPES = frozenset({"embeddings", "embedding"})
 
 
 class LMStudioProvider(AIProvider):
@@ -43,7 +45,14 @@ class LMStudioProvider(AIProvider):
             color="#a78bfa",
         )
 
+    @property
+    def _server_root(self) -> str:
+        """Raíz del servidor (sin el sufijo ``/v1`` de la API OpenAI)."""
+        base = self._base_url
+        return base[:-3] if base.lower().endswith("/v1") else base
+
     def _fetch_models(self) -> list[str]:
+        """Ids que expone ``/v1/models`` (incluye modelos de embeddings)."""
         try:
             with httpx.Client(timeout=_DISCOVERY_TIMEOUT) as client:
                 response = client.get(f"{self._base_url}/models")
@@ -67,27 +76,91 @@ class LMStudioProvider(AIProvider):
                 models.append(str(item["id"]))
         return models
 
+    def _fetch_native_catalog(self) -> dict[str, dict[str, str]]:
+        """Metadatos de la API nativa ``/api/v0/models`` (tipo y estado).
+
+        Devuelve ``{id: {"type": ..., "state": ...}}``. Las versiones antiguas
+        de LM Studio no tienen esta API, así que cualquier error de red, HTTP o
+        JSON devuelve ``{}`` y se recurre a la heurística por nombre.
+        """
+        try:
+            with httpx.Client(timeout=_DISCOVERY_TIMEOUT) as client:
+                response = client.get(f"{self._server_root}/api/v0/models")
+            if response.status_code >= 400:
+                return {}
+            payload = response.json()
+        except Exception:
+            return {}
+
+        items = payload.get("data", []) if isinstance(payload, dict) else []
+        catalog: dict[str, dict[str, str]] = {}
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and item.get("id"):
+                catalog[str(item["id"])] = {
+                    "type": str(item.get("type") or "").lower(),
+                    "state": str(item.get("state") or "").lower(),
+                }
+        return catalog
+
+    @staticmethod
+    def _is_embedding(model_id: str, catalog: dict[str, dict[str, str]]) -> bool:
+        model_type = catalog.get(model_id, {}).get("type", "")
+        if model_type:
+            return model_type in _EMBEDDING_TYPES
+        return "embed" in model_id.lower()
+
+    def _discover(self) -> tuple[list[str], list[str], dict[str, dict[str, str]]]:
+        """Devuelve (todos los ids, ids de chat, catálogo nativo)."""
+        models = self._fetch_models()
+        catalog = self._fetch_native_catalog() if models else {}
+        chat_models = [m for m in models if not self._is_embedding(m, catalog)]
+        return models, chat_models, catalog
+
     def available_models(self) -> list[str]:
-        """Lista los modelos que LM Studio expone en su servidor local."""
+        """Lista los modelos de chat que LM Studio expone en su servidor local."""
         try:
             return self.list_models()
         except Exception:
             return []
 
     def list_models(self) -> list[str]:
-        """Lista modelos y conserva el error de conexión para la API/UI."""
-        return self._fetch_models()
+        """Lista modelos de chat (sin embeddings) y conserva el error de conexión."""
+        return self._discover()[1]
 
-    def _resolve_model(self, models: list[str]) -> str:
+    def _resolve_model(
+        self,
+        models: list[str],
+        chat_models: list[str] | None = None,
+        catalog: dict[str, dict[str, str]] | None = None,
+    ) -> str:
+        catalog = catalog or {}
+        if chat_models is None:
+            chat_models = [m for m in models if not self._is_embedding(m, catalog)]
+
         if self._model:
             if self._model in models:
+                if self._model not in chat_models:
+                    raise RuntimeError(
+                        f"El modelo de LM Studio '{self._model}' es un modelo de "
+                        "embeddings y no está disponible para chat. Elige un modelo "
+                        "de chat (LLM) o deja el modelo en automático."
+                    )
                 return self._model
             raise RuntimeError(
                 f"El modelo de LM Studio '{self._model}' no está cargado. "
-                f"Modelos disponibles: {', '.join(models) or 'ninguno'}."
+                f"Modelos disponibles: {', '.join(chat_models) or 'ninguno'}."
             )
+        if chat_models:
+            for model in chat_models:
+                if catalog.get(model, {}).get("state") == "loaded":
+                    return model
+            return chat_models[0]
         if models:
-            return models[0]
+            raise RuntimeError(
+                "LM Studio no tiene ningún modelo de chat cargado: solo expone "
+                f"modelos de embeddings ({', '.join(models)}). Carga un modelo "
+                "de chat (LLM) en LM Studio."
+            )
         raise RuntimeError(
             "LM Studio está activo, pero no expone ningún modelo. "
             "Carga un modelo y activa el servidor local."
@@ -95,8 +168,7 @@ class LMStudioProvider(AIProvider):
 
     def is_available(self) -> tuple[bool, str]:
         try:
-            models = self._fetch_models()
-            self._resolve_model(models)
+            self._resolve_model(*self._discover())
             return True, ""
         except Exception as exc:
             return False, str(exc)
@@ -136,7 +208,7 @@ class LMStudioProvider(AIProvider):
         max_tokens: int = 1024,
     ) -> str:
         try:
-            model = self._resolve_model(self._fetch_models())
+            model = self._resolve_model(*self._discover())
         except Exception as exc:
             if isinstance(exc, RuntimeError):
                 raise

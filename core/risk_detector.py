@@ -1,6 +1,7 @@
 """
 Detector de riesgos proactivo.
-Opera sobre un ScanResult ya en memoria — sin I/O de disco adicional.
+Opera sobre un ScanResult ya en memoria y, opcionalmente, sobre el índice
+SQLite del escaneo (ScanStore) mediante consultas acotadas.
 """
 
 from __future__ import annotations
@@ -32,62 +33,94 @@ _DUP_WASTE_THRESHOLD = 500 * 1024 ** 2  # 500 MB
 _LARGE_NO_EXT_THRESHOLD = 100 * 1024 ** 2  # 100 MB
 
 
-def detect_risks(scan: ScanResult) -> list[dict]:
+_TOP_FILES = 10
+
+
+def _get(f, key, default=""):
+    return f[key] if isinstance(f, dict) else getattr(f, key, default)
+
+
+def _summarize_files(files, predicate) -> dict:
+    """Equivalente en memoria de ScanStore.summarize(): {count, bytes, top}."""
+    matched = [
+        {"path": _get(f, "path", ""), "size": _get(f, "size", 0)}
+        for f in files
+        if predicate(f)
+    ]
+    matched.sort(key=lambda x: x["size"], reverse=True)
+    return {
+        "count": len(matched),
+        "bytes": sum(x["size"] for x in matched),
+        "top":   matched[:_TOP_FILES],
+    }
+
+
+def detect_risks(scan: ScanResult, store=None) -> list[dict]:
     """
     Analiza el ScanResult y devuelve una lista de alertas estructuradas.
     Cada alerta: { type, severity, title, description, path, size, action }
+
+    Si se pasa `store` (core.scan_store.ScanStore), las reglas a nivel de
+    archivo se resuelven con consultas SQL acotadas sobre el índice completo
+    en lugar de recorrer `scan.files`.
     """
     alerts: list[dict] = []
     temp_prefixes = _temp_prefixes()
 
-    def _get(f, key, default=""):
-        return f[key] if isinstance(f, dict) else getattr(f, key, default)
-
     # ── Regla 1: Ejecutables en carpetas temporales ────────────────────────────
-    exec_in_temp: list[dict] = []
-    for f in scan.files:
-        ext  = _get(f, "extension", "").lower()
-        path = _get(f, "path", "")
-        if ext in _EXEC_EXTS:
-            path_lower = path.lower()
-            if any(path_lower.startswith(p) for p in temp_prefixes):
-                exec_in_temp.append({"path": path, "size": _get(f, "size", 0)})
+    if store is not None:
+        exec_in_temp = store.summarize(
+            extensions=_EXEC_EXTS,
+            path_prefixes=temp_prefixes,
+            top=_TOP_FILES,
+        )
+    else:
+        exec_in_temp = _summarize_files(
+            scan.files,
+            lambda f: _get(f, "extension", "").lower() in _EXEC_EXTS
+            and any(_get(f, "path", "").lower().startswith(p) for p in temp_prefixes),
+        )
 
-    if exec_in_temp:
-        top = sorted(exec_in_temp, key=lambda x: x["size"], reverse=True)
-        total = sum(x["size"] for x in top)
+    if exec_in_temp["count"]:
+        top = exec_in_temp["top"]
         alerts.append({
             "type":        "executable_in_temp",
             "severity":    "high",
-            "title":       f"{len(exec_in_temp)} ejecutable(s) en carpetas temporales",
+            "title":       f"{exec_in_temp['count']} ejecutable(s) en carpetas temporales",
             "description": "Se encontraron archivos .exe/.bat/.ps1 en carpetas TEMP. "
                            "Pueden ser instaladores huérfanos o software sospechoso.",
             "path":        top[0]["path"],
-            "size":        total,
+            "size":        exec_in_temp["bytes"],
             "action":      "open",
-            "files":       [x["path"] for x in top[:10]],
+            "files":       [x["path"] for x in top[:_TOP_FILES]],
         })
 
     # ── Regla 2: Archivos grandes sin extensión ────────────────────────────────
-    large_no_ext: list[dict] = []
-    for f in scan.files:
-        ext  = _get(f, "extension", "")
-        size = _get(f, "size", 0)
-        if not ext and size > _LARGE_NO_EXT_THRESHOLD:
-            large_no_ext.append({"path": _get(f, "path", ""), "size": size})
+    if store is not None:
+        large_no_ext = store.summarize(
+            no_extension=True,
+            size_above=_LARGE_NO_EXT_THRESHOLD,
+            top=_TOP_FILES,
+        )
+    else:
+        large_no_ext = _summarize_files(
+            scan.files,
+            lambda f: not _get(f, "extension", "")
+            and _get(f, "size", 0) > _LARGE_NO_EXT_THRESHOLD,
+        )
 
-    if large_no_ext:
-        top = sorted(large_no_ext, key=lambda x: x["size"], reverse=True)
+    if large_no_ext["count"]:
+        top = large_no_ext["top"]
         alerts.append({
             "type":        "large_no_extension",
             "severity":    "medium",
-            "title":       f"{len(large_no_ext)} archivo(s) grande(s) sin extensión",
+            "title":       f"{large_no_ext['count']} archivo(s) grande(s) sin extensión",
             "description": "Archivos de más de 100 MB sin extensión. Pueden ser discos "
                            "virtuales, volcados de memoria o archivos descargados incompletos.",
             "path":        top[0]["path"],
             "size":        top[0]["size"],
             "action":      "open",
-            "files":       [x["path"] for x in top[:10]],
+            "files":       [x["path"] for x in top[:_TOP_FILES]],
         })
 
     # ── Regla 3: Carpetas con tamaño inusualmente grande ──────────────────────

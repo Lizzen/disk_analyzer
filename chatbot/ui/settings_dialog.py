@@ -11,9 +11,10 @@ from tkinter import ttk
 
 import ui.theme as theme
 from chatbot import config
+from chatbot.model_catalog import CLOUD_MODELS
 
 
-PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama", "lmstudio"]
+PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama", "lmstudio", "llamacpp"]
 
 _PROVIDER_INFO = {
     "gemini": {
@@ -21,46 +22,30 @@ _PROVIDER_INFO = {
         "key_name":     "GEMINI_API_KEY",
         "key_lbl":      "Gemini API Key",
         "model_key":    "GEMINI_MODEL",
-        "hint":         "Gratis: 1 500 req/día  •  aistudio.google.com/app/apikey",
+        "hint":         "Tier gratuito  •  aistudio.google.com/app/apikey",
         "color":        "#4285f4",
         "requires_key": True,
-        "models": [
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-flash-latest",
-        ],
+        "models": list(CLOUD_MODELS["gemini"]),
     },
     "groq": {
         "label":        "Groq",
         "key_name":     "GROQ_API_KEY",
         "key_lbl":      "Groq API Key",
         "model_key":    "GROQ_MODEL",
-        "hint":         "Gratis: 14 400 req/día  •  console.groq.com/keys",
+        "hint":         "Tier gratuito  •  console.groq.com/keys",
         "color":        "#f55036",
         "requires_key": True,
-        "models": [
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
-        ],
+        "models": list(CLOUD_MODELS["groq"]),
     },
     "claude": {
         "label":        "Claude (Anthropic)",
         "key_name":     "ANTHROPIC_API_KEY",
         "key_lbl":      "Anthropic API Key",
         "model_key":    "CLAUDE_MODEL",
-        "hint":         "Trial gratuito  •  console.anthropic.com/account/keys",
+        "hint":         "Trial gratuito  •  platform.claude.com/settings/keys",
         "color":        "#d4a017",
         "requires_key": True,
-        "models": [
-            "claude-haiku-4-5-20251001",
-            "claude-sonnet-4-6",
-            "claude-opus-4-6",
-        ],
+        "models": list(CLOUD_MODELS["claude"]),
     },
     "ollama": {
         "label":        "Ollama (Local)",
@@ -79,6 +64,16 @@ _PROVIDER_INFO = {
         "model_key":    "LM_STUDIO_MODEL",
         "hint":         "Sin internet · Sin API key · servidor local en el puerto 1234",
         "color":        "#a78bfa",
+        "requires_key": False,
+        "models": [],   # se carga dinámicamente
+    },
+    "llamacpp": {
+        "label":        "llama.cpp (Local)",
+        "key_name":     None,
+        "key_lbl":      None,
+        "model_key":    "LLAMACPP_MODEL",
+        "hint":         "Sin internet · Sin API key · llama-server en el puerto 9931 (vacío = modelo cargado)",
+        "color":        "#f97316",
         "requires_key": False,
         "models": [],   # se carga dinámicamente
     },
@@ -224,7 +219,7 @@ class APISettingsDialog(tk.Toplevel):
         self._model_combos[pid] = combo
 
         # Botón recargar modelos (Groq, Gemini y servidores locales)
-        if pid in ("groq", "gemini", "ollama", "lmstudio"):
+        if pid in ("groq", "gemini", "claude", "ollama", "lmstudio", "llamacpp"):
             tk.Button(
                 card, text="↺", bg=theme.BG_PANEL, fg=theme.TEXT_SECONDARY,
                 relief="flat", bd=0, cursor="hand2", font=("Segoe UI", 11),
@@ -267,6 +262,7 @@ class APISettingsDialog(tk.Toplevel):
             claude_model=self._model_vars["claude"].get().strip(),
             ollama_model=self._model_vars["ollama"].get().strip() or "llama3.2",
             lm_studio_model=self._model_vars["lmstudio"].get().strip(),
+            llamacpp_model=self._model_vars["llamacpp"].get().strip(),
         )
 
         if self._on_save:
@@ -288,10 +284,14 @@ class APISettingsDialog(tk.Toplevel):
                     models = self._fetch_gemini_models()
                 elif pid == "groq":
                     models = self._fetch_groq_models()
+                elif pid == "claude":
+                    models = self._fetch_claude_models()
                 elif pid == "ollama":
                     models = self._fetch_ollama_models()
                 elif pid == "lmstudio":
                     models = self._fetch_lmstudio_models()
+                elif pid == "llamacpp":
+                    models = self._fetch_llamacpp_models()
             except Exception as e:
                 self.after(0, lambda: self._status_labels[pid].config(
                     text=f"✗ {str(e)[:40]}", fg=theme.ACCENT))
@@ -314,29 +314,36 @@ class APISettingsDialog(tk.Toplevel):
 
         threading.Thread(target=_run, daemon=True).start()
 
+    def _cloud_models(self, pid: str, key_name: str) -> list[str]:
+        """Consulta la API del proveedor con la clave escrita (o la guardada)."""
+        import os
+        from chatbot.providers.registry import create_provider
+
+        fallback = list(_PROVIDER_INFO[pid]["models"])
+        entry = self._key_entries.get(key_name)
+        typed = entry.get().strip() if entry else ""
+        if not typed and not config.get_key(key_name):
+            return fallback
+        previous = os.environ.get(key_name)
+        if typed:
+            os.environ[key_name] = typed   # get_key() prioriza la variable de entorno
+        try:
+            return create_provider(pid).list_models() or fallback
+        finally:
+            if typed:
+                if previous is None:
+                    os.environ.pop(key_name, None)
+                else:
+                    os.environ[key_name] = previous
+
     def _fetch_gemini_models(self) -> list[str]:
-        from google import genai
-        key = self._key_entries.get("GEMINI_API_KEY")
-        api_key = key.get().strip() if key else config.get_key("GEMINI_API_KEY")
-        if not api_key:
-            return list(_PROVIDER_INFO["gemini"]["models"])
-        client = genai.Client(api_key=api_key)
-        models = []
-        for m in client.models.list():
-            name = m.name.removeprefix("models/")
-            if "generateContent" in (m.supported_actions or []):
-                models.append(name)
-        return models or list(_PROVIDER_INFO["gemini"]["models"])
+        return self._cloud_models("gemini", "GEMINI_API_KEY")
 
     def _fetch_groq_models(self) -> list[str]:
-        from groq import Groq
-        key = self._key_entries.get("GROQ_API_KEY")
-        api_key = key.get().strip() if key else config.get_key("GROQ_API_KEY")
-        if not api_key:
-            return list(_PROVIDER_INFO["groq"]["models"])
-        client = Groq(api_key=api_key)
-        resp = client.models.list()
-        return sorted(m.id for m in resp.data)
+        return self._cloud_models("groq", "GROQ_API_KEY")
+
+    def _fetch_claude_models(self) -> list[str]:
+        return self._cloud_models("claude", "ANTHROPIC_API_KEY")
 
     def _fetch_ollama_models(self) -> list[str]:
         from chatbot.providers.ollama import OllamaProvider
@@ -345,6 +352,10 @@ class APISettingsDialog(tk.Toplevel):
     def _fetch_lmstudio_models(self) -> list[str]:
         from chatbot.providers.lmstudio import LMStudioProvider
         return LMStudioProvider().list_models()
+
+    def _fetch_llamacpp_models(self) -> list[str]:
+        from chatbot.providers.llamacpp import LlamaCppProvider
+        return LlamaCppProvider().list_models()
 
     # ── verificación ──────────────────────────────────────────────────────────
 
