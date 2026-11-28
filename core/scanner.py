@@ -473,6 +473,25 @@ def _file_md5(path: str) -> str | None:
         return None
 
 
+def group_by_hash(
+    paths: list[str],
+    cancel_event: threading.Event | None = None,
+) -> list[list[str]]:
+    """Agrupa `paths` por MD5 del contenido; solo grupos de 2 o más archivos.
+
+    Cada grupo contiene archivos idénticos entre sí. Los archivos que no se
+    pueden leer se descartan.
+    """
+    hash_groups: dict[str, list[str]] = defaultdict(list)
+    for p in paths:
+        if cancel_event and cancel_event.is_set():
+            break
+        md5 = _file_md5(p)
+        if md5:
+            hash_groups[md5].append(p)
+    return [group for group in hash_groups.values() if len(group) > 1]
+
+
 def verify_duplicates_by_hash(
     candidates: dict,
     cancel_event: threading.Event | None = None,
@@ -490,22 +509,13 @@ def verify_duplicates_by_hash(
     -------
     dict con la misma estructura que candidates pero solo con duplicados reales por contenido:
       {(name, size): [path1, path2, ...]}
+    Ojo: si un mismo (name, size) tiene dos conjuntos distintos de copias idénticas,
+    la lista los junta; para saber qué es idéntico a qué, usa group_by_hash().
     """
     real: dict = {}
-    for (name, size), paths in candidates.items():
+    for key, paths in candidates.items():
         if cancel_event and cancel_event.is_set():
             break
-        hash_groups: dict[str, list[str]] = defaultdict(list)
-        for p in paths:
-            if cancel_event and cancel_event.is_set():
-                break
-            md5 = _file_md5(p)
-            if md5:
-                hash_groups[md5].append(p)
-        for h, group in hash_groups.items():
-            if len(group) > 1:
-                key = (name, size)
-                if key not in real:
-                    real[key] = []
-                real[key].extend(group)
+        for group in group_by_hash(paths, cancel_event):
+            real.setdefault(key, []).extend(group)
     return real

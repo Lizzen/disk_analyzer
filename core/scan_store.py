@@ -259,6 +259,37 @@ def cleanup_stale_scans(
     return removed
 
 
+_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS files (
+    path TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    is_cache INTEGER NOT NULL,
+    parent_dir TEXT NOT NULL,
+    mtime INTEGER NOT NULL,
+    atime INTEGER NOT NULL
+);
+"""
+
+# Carga masiva: sin clave primaria. Insertar en un B-tree de rutas en orden
+# aleatorio es lo más caro de la carga (≈10× más lento); el índice único sobre
+# la ruta se crea al final, de una vez, en finish_bulk().
+_BULK_TABLE_SQL = _TABLE_SQL.replace("path TEXT PRIMARY KEY", "path TEXT NOT NULL")
+
+_PATH_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS ux_files_path ON files(path)"
+
+_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_files_size ON files(size DESC);
+CREATE INDEX IF NOT EXISTS idx_files_name ON files(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_files_category ON files(category);
+CREATE INDEX IF NOT EXISTS idx_files_cache ON files(is_cache);
+CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_dir);
+CREATE INDEX IF NOT EXISTS idx_files_ext ON files(lower(extension));
+"""
+
+
 class ScanStore:
     """Almacena todos los archivos de un escaneo sin cargar el índice en RAM.
 
@@ -275,7 +306,9 @@ class ScanStore:
     las lecturas en curso y no espera indefinidamente.
     """
 
-    def __init__(self, scan_id: str, root_path: str, base_dir: Path | None = None):
+    def __init__(
+        self, scan_id: str, root_path: str, base_dir: Path | None = None, *, bulk: bool = False
+    ):
         if not scan_id or any(c not in "0123456789abcdef-" for c in scan_id.lower()):
             raise ValueError("scan_id no válido")
         self.scan_id = scan_id
@@ -296,27 +329,18 @@ class ScanStore:
         self._conn = self._connect()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS files (
-                path TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                category TEXT NOT NULL,
-                extension TEXT NOT NULL,
-                is_cache INTEGER NOT NULL,
-                parent_dir TEXT NOT NULL,
-                mtime INTEGER NOT NULL,
-                atime INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_files_size ON files(size DESC);
-            CREATE INDEX IF NOT EXISTS idx_files_name ON files(name COLLATE NOCASE);
-            CREATE INDEX IF NOT EXISTS idx_files_category ON files(category);
-            CREATE INDEX IF NOT EXISTS idx_files_cache ON files(is_cache);
-            CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_dir);
-            CREATE INDEX IF NOT EXISTS idx_files_ext ON files(lower(extension));
-            """
-        )
+        self._conn.executescript(_BULK_TABLE_SQL if bulk else _TABLE_SQL)
+        self._bulk = bulk
+        if bulk:
+            # Carga masiva: el índice es una caché desechable (se borra al cerrar),
+            # así que no hace falta sincronizar con disco en cada lote, y los
+            # índices secundarios se crean de una vez en finish_bulk(), mucho
+            # más rápido que mantenerlos fila a fila.
+            self._conn.execute("PRAGMA synchronous=OFF")
+            self._conn.execute("PRAGMA cache_size=-131072")
+            self._conn.execute("PRAGMA temp_store=MEMORY")
+        else:
+            self._conn.executescript(_INDEX_SQL)
         self._conn.commit()
 
     # ── Conexiones ───────────────────────────────────────────────────────────
@@ -484,8 +508,8 @@ class ScanStore:
         with self._writer() as conn:
             try:
                 conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO files
+                    f"""
+                    INSERT {"" if self._bulk else "OR REPLACE "}INTO files
                     (path, name, size, category, extension, is_cache, parent_dir, mtime, atime)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -535,6 +559,46 @@ class ScanStore:
     def remove_path(self, path: str) -> int:
         """Elimina la fila de `path` y, si era carpeta, todas las que cuelgan de ella."""
         return self.remove_path_measured(path)[0]
+
+    def remove_files(self, paths: Iterable[str]) -> int:
+        """Quita del índice una lista de archivos (ruta exacta). Devuelve cuántos había."""
+        rows = [(str(p),) for p in paths if p]
+        if not rows:
+            return 0
+        with self._writer() as conn:
+            try:
+                before = conn.total_changes
+                conn.executemany("DELETE FROM files WHERE path = ?", rows)
+                conn.commit()
+                return conn.total_changes - before
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @property
+    def bulk(self) -> bool:
+        return self._bulk
+
+    def finish_bulk(self) -> None:
+        """Termina la carga masiva: índice único de rutas e índices secundarios (idempotente).
+
+        Si una ruta llegó repetida se conserva su última versión, igual que
+        hacía INSERT OR REPLACE fuera del modo masivo.
+        """
+        if not self._bulk:
+            return
+        with self._writer() as conn:
+            try:
+                conn.execute(_PATH_INDEX_SQL)
+            except sqlite3.IntegrityError:
+                conn.execute(
+                    "DELETE FROM files WHERE rowid NOT IN (SELECT MAX(rowid) FROM files GROUP BY path)"
+                )
+                conn.execute(_PATH_INDEX_SQL)
+            conn.executescript(_INDEX_SQL)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.commit()
+            self._bulk = False
 
     # ── Lectura ──────────────────────────────────────────────────────────────
 
@@ -781,6 +845,41 @@ class ScanStore:
             "count": int(agg["n"]),
             "bytes": int(agg["bytes"]),
             "top": _rows_to_dicts(rows),
+        }
+
+    def aggregate(self) -> dict:
+        """Totales del índice: por categoría y de archivos dentro de carpetas de caché.
+
+        Devuelve ``{"files", "bytes", "cache_files", "cache_bytes",
+        "categories": {categoría: {"files", "bytes"}}}``.
+        """
+        with self._snapshot() as conn:
+            rows = self._fetch(
+                conn,
+                """
+                SELECT category, is_cache, COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes
+                FROM files
+                GROUP BY category, is_cache
+                """,
+            )
+        categories: dict[str, dict[str, int]] = {}
+        files = total = cache_files = cache_bytes = 0
+        for row in rows:
+            n, size = int(row["n"]), int(row["bytes"])
+            cat = categories.setdefault(row["category"], {"files": 0, "bytes": 0})
+            cat["files"] += n
+            cat["bytes"] += size
+            files += n
+            total += size
+            if row["is_cache"]:
+                cache_files += n
+                cache_bytes += size
+        return {
+            "files": files,
+            "bytes": total,
+            "cache_files": cache_files,
+            "cache_bytes": cache_bytes,
+            "categories": categories,
         }
 
     def measure_path(self, path: str) -> tuple[int, int]:

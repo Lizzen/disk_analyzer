@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Disk Analyzer: plato de disco con tres pistas que se llenan por tipo de archivo.
+       Versión para 32 px o más (ver icon-small.svg para 16-24 px). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2f3a"/>
+      <stop offset="1" stop-color="#111317"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.32" r="0.72">
+      <stop offset="0" stop-color="#8f7dff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#8f7dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="purple" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c39bff"/><stop offset="1" stop-color="#9a5cff"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5fe0a6"/><stop offset="1" stop-color="#22b878"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb468"/><stop offset="1" stop-color="#ff8a2a"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#glow)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="114.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <g transform="translate(256 256) rotate(-90)" fill="none" stroke-linecap="round" stroke-width="36">
+    <!-- pistas vacías -->
+    <circle r="168" stroke="#2e333d"/>
+    <circle r="114" stroke="#2e333d"/>
+    <circle r="60" stroke="#2e333d"/>
+    <!-- ocupado por tipo (exterior: 70 %, medio: 60 %, interior: 80 %) -->
+    <circle r="168" stroke="url(#purple)" stroke-dasharray="739 2000"/>
+    <circle r="114" stroke="url(#green)" stroke-dasharray="430 2000"/>
+    <circle r="60" stroke="url(#orange)" stroke-dasharray="302 2000"/>
+  </g>
+  <!-- eje del plato -->
+  <circle cx="256" cy="256" r="20" fill="#eef0f5"/>
+</svg>

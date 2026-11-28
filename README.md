@@ -1,77 +1,86 @@
 # Disk Analyzer (DKA)
 
-[English](#english) | [Español](#español)
+[English](#english) | [Español](#español) · [Changelog](CHANGELOG.md)
 
 ---
 
 <a id="english"></a>
 # Disk Analyzer (DKA) — English
 
-[![Version](https://img.shields.io/badge/version-1.0.1-6366f1.svg)]()
+[![Version](https://img.shields.io/badge/version-2.0.0-6366f1.svg)](CHANGELOG.md)
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](#license)
 [![OS: Windows](https://img.shields.io/badge/OS-Windows%2010%2F11-lightgrey.svg)]()
 
-A fast, modern disk space analyzer for Windows with an **integrated AI Assistant**. Scan your drive in seconds, visualize what is consuming your storage, and ask an AI chatbot what to do next — all from a sleek dark interface.
+A fast disk space analyzer for Windows with an **integrated AI assistant**. Scan a drive, see what is taking up space, clean it up safely and ask the assistant what to do next.
+
+> The interface is in Spanish. In this README, button and menu names are quoted as they appear in the app, with a translation.
+
+> ### 🆕 What's new in 2.0.0
+> Disk Analyzer is now a **native desktop app** (PySide6 + Qt Quick) with its own window and launcher. It no longer runs a browser or local web server.
+> - New dot map of the drive and a keyboard-driven file list.
+> - Folders, Duplicates, Cleanup, Risks and System sections.
+> - A full C: scan is about 8× faster: about 42 s instead of 346 s on our test machine.
+> - The chat can now switch models and lets you edit and resend messages.
+> - Right-click menu on files, and 19 themes.
+>
+> **Full list of changes in the [Changelog](CHANGELOG.md).**
 
 ---
 
 ## ⬇️ Download
 
-> **No Python or Node.js required — just download and run.**
+Get the latest published version from the **[Releases page](https://github.com/Lizzen/disk_analyzer/releases/latest)**.
 
-**[⬇ Download DiskAnalyzer.exe (v1.0.1)](https://github.com/Lizzen/disk_analyzer/releases/latest/download/DiskAnalyzer.exe)**
+> Version 2.0.0 is not published yet. Until it is, Releases offers the 1.x version (web interface). To try 2.0.0 now, [run it from source](#running-from-source).
 
-Or go to the [Releases page](https://github.com/Lizzen/disk_analyzer/releases/latest) to see all versions.
-
-> Windows will request administrator privileges on launch — this is required to scan all disk folders accurately.
+Windows asks for administrator rights when the app starts. This is needed to scan every folder on the drive.
 
 ---
 
 ## Key Features
 
-### Scanning & Analysis
-- **Fast Multithreaded Scanning** — `os.scandir()` DFS with `ThreadPoolExecutor`, real-time results streamed as it scans.
-- **Heavy Folder Detection** — `node_modules`, `.git`, `__pycache__`, `venv`, `ShaderCache` etc. reported with total size during scan without full indexing.
-- **MD5 Duplicate Detection** — Same name + size → verified by MD5 hash in background.
-- **Risk Alerts** — Automatic post-scan analysis surfaces dangerous or wasteful files: executables in TEMP, large no-extension files, abnormal folder sizes, duplicate waste over 500 MB.
-- **Scan History** — Last 10 scans persisted locally for quick comparison.
+### Scanning
+- **Fast multithreaded scan.** Results appear live while it runs. Files are indexed in a local SQLite database, so lists of over 1 million files stay smooth.
+- **Dot map of the drive.** Each dot is a fixed amount of space, coloured by file type. Hover to see details and click to filter; it can be collapsed into a single bar.
+- **Files.** The largest files, filtered by name, type, folder or "not opened in 6 months".
+- **Folders.** Browse level by level to see what each subfolder takes up.
 
-### Visualization & Navigation
-- **Virtualized File Table** — Custom virtualizer renders only visible rows — handles 1M+ files smoothly.
-- **Multiple Views** — Folder tree, sortable file table, horizontal bar chart, treemap, timeline.
-- **Dynamic Filtering** — Category pills, minimum size selector, debounced name search, last-accessed filter (6 months / 1 year / 2 years).
-- **Favorites & Comparator** — Pin frequently scanned paths, compare two folders side-by-side.
+### Cleaning up
+- **Duplicates.** Same name and size, verified on demand by content: a group is only marked identical when every file matches. Program and AppData groups are hidden and protected.
+- **Cleanup.**
+  - Windows temp files and Chrome/Edge/Firefox caches are deleted permanently; files in use are skipped.
+  - Project dependencies you can regenerate (`node_modules`, `venv`, `__pycache__`, `.next`…) go to the Recycle Bin.
+- **Right-click menu.** Open location, ask the AI, copy path, show only that folder, filter by type, move to Recycle Bin, and delete permanently.
+- **Risks.** Post-scan alerts such as executables in TEMP, huge files without an extension, abnormal folders and wasted duplicate space.
 
-### File Management
-- **Context Menu** — Right-click to open in Explorer, copy path, attach to AI chat, move to Recycle Bin, or permanently delete.
-- **Temp Cleaner** — Targeted cleanup of Chrome/Edge/Firefox caches, Windows temp folders and thumbnails.
-- **Export** — CSV, JSON, or standalone HTML report with CSS charts and full tables.
+### System
+- **System.** Computer, CPU, RAM, GPU, physical disks with health status, and live processes. It loads in about 2 seconds and is preloaded in the background shortly after the app starts.
 
-### UI & Themes
-- **12 Visual Themes** — Dark Void, Midnight Blue, Forest Dark, Light Vanilla, Profile Neon, Profile Pastel, Dark Premium, Dracula, Nord, Tokyo Night, Catppuccin Mocha, GitHub Dark — switchable live from Settings.
-- **Toast Notifications** — Subtle slide-in toasts confirm scan completion, clipboard actions, and more.
-
-### AI Assistant
-- **Integrated Chatbot** — Streaming chat with full access to scan metadata.
-- **Mermaid Diagram Generation** — The AI can render interactive flowcharts, architecture maps, and folder structure diagrams directly in the chat.
-- **Multimodal Input** — Attach images (PNG/JPEG/WebP, max 5 MB) to chat messages.
-- **Current models** — Gemini, Groq and Claude model lists (updated November 2026) with search, tag filters and an **API** button that lists the models available to your key. Retired model ids saved in older settings are migrated automatically.
-- **Built-in Docs** — Expandable guides in Settings covering how to use the app and configure API keys.
+### Interface
+- **Keyboard first.** Every action has a shortcut (see [Keyboard shortcuts](#keyboard-shortcuts)).
+- **19 themes.**
+  - **Grafito** (default), **Negro** and **Perlado oscuro**.
+  - Dark Void, Midnight Blue, Forest Dark, Dark Premium, Profile Neon, Crystal Dark, Crystal Dusk, Dracula, Nord, Tokyo Night, Catppuccin Mocha and GitHub Dark.
+  - Light themes: Perlado claro, Light Vanilla, Profile Pastel and Crystal Mist.
+- **Collapsible panels.** Left rail (Ctrl+B), right panel (Ctrl+J) and the map.
+- **Built-in documentation.** Under Ajustes › Documentación.
 
 ---
 
 ## AI Assistant
 
-The right panel includes a chatbot with access to your scan results. Ask it things like:
+Open it with **Ctrl+K**. It knows your last scan: folders, largest files, categories and duplicates. Ask it things like:
 
+- *"What can I delete safely?"*
 - *"What is taking up the most space?"*
-- *"Is it safe to delete these cache files?"*
-- *"Which duplicates should I remove?"*
-- *"Show me the folder structure as a diagram."*
-- *"Draw a flowchart of how the scanner works."*
+- *"Are these duplicates safe to remove?"*
 
-Right-click any file and select **Attach to chat** to give the AI specific context about it.
+The assistant can also be used in these ways:
+
+- **Ask about a file or alert.** Right-click a file › *Preguntar a la IA* (Ask the AI), or use the button on any risk alert.
+- **Choose provider and model** from the chips at the top of the chat.
+- **Edit and resend** a question, or **regenerate** a reply. Hover over the message to see the buttons; with the input empty, ↑ edits your last question.
 
 ### Supported Providers
 
@@ -86,13 +95,41 @@ Right-click any file and select **Attach to chat** to give the AI specific conte
 
 ### Setup
 
-1. Open the **⚙ settings** panel in the chat header.
-2. Go to the **🔑 Keys** tab — enter your API key for the desired provider.
-3. Go to the **🤖 Models** tab — select a model from the list (search or filter by tag). For Ollama, LM Studio or llama.cpp, press **↺ detect** to auto-fetch local models.
-   Ollama uses `http://127.0.0.1:11434`; LM Studio uses its OpenAI-compatible server at `http://127.0.0.1:1234/v1` by default. You can override them with `OLLAMA_HOST` and `LM_STUDIO_URL`.
-   llama.cpp uses `llama-server` at `http://127.0.0.1:9931` (its default port since October 2026; the app also tries the old `8080`). Change it in the Models tab or with `LLAMACPP_URL`; if the server runs with `--api-key`, set `LLAMACPP_API_KEY`.
-4. Press the **Test** button on each key card to send a real minimal call and verify the connection.
-5. Press **Save** — API keys are stored in Windows Credential Manager. Non-sensitive model settings are stored in `%APPDATA%\DiskAnalyzer\settings.json`.
+1. Open **Ajustes › Asistente de IA** (Settings › AI assistant) with Ctrl+,, or *Configurar claves y modelos…* from the provider menu in the chat.
+2. Expand a provider and paste its API key. Keys are stored in the Windows Credential Manager.
+3. Choose a model. *Consultar API* lists the models available to your key, and *Buscar en el servidor* lists local models for Ollama, LM Studio and llama.cpp.
+4. Press **Probar conexión** (Test connection) to send a real minimal call, then **Usar en el chat** (Use in chat).
+
+Local server addresses:
+
+- **Ollama** uses `http://127.0.0.1:11434`. Override it with `OLLAMA_HOST`.
+- **LM Studio** uses `http://127.0.0.1:1234/v1`. Override it with `LM_STUDIO_URL`.
+- **llama.cpp** uses `llama-server` at `http://127.0.0.1:9931`, and the app also tries the old port `8080`.
+  - Change the address in its settings row or with `LLAMACPP_URL`.
+  - If the server runs with `--api-key`, set `LLAMACPP_API_KEY`.
+
+Temperature and maximum response length are under **Ajustes › Parámetros del chat** (Chat parameters).
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+|---|---|
+| `1` … `6` | Files, Folders, Duplicates, Cleanup, Risks, System |
+| `Ctrl+K` | Open or close the assistant |
+| `Ctrl+,` | Settings |
+| `Ctrl+B` / `Ctrl+J` | Collapse the left rail / right panel |
+| `F5` | Scan the drive again |
+| `/` | Filter the list by name or path |
+| `↑` `↓` | Move through the list |
+| `Space` | Mark or unmark the file |
+| `Enter` | Open its folder in Explorer |
+| `Del` | Move marked files (or the current one) to the Recycle Bin |
+| `Shift+Del` | Delete permanently (asks for confirmation) |
+| `Menu` / `Shift+F10` | File options (also right-click) |
+| `Esc` | Clear marks and filters |
+| `F1` | Show all shortcuts |
 
 ---
 
@@ -104,27 +141,30 @@ Right-click any file and select **Attach to chat** to give the AI specific conte
 
 ## Running from Source
 
-Requirements: **Windows 10/11**, **Python 3.11+**, **Node.js 18+**
+Requirements: **Windows 10/11** and **Python 3.11+**. Node.js is not needed for the desktop app.
 
 ```bash
 git clone https://github.com/Lizzen/disk_analyzer.git
 cd disk_analyzer
-
-# Install Python dependencies
 pip install -r requirements.txt
 
-# Build frontend (only needed once, or after frontend changes)
-cd frontend && npm ci && npm run build && cd ..
-
-# Launch (double-click or run from terminal)
-.\run_admin.bat
+# Launch (asks for administrator rights)
+python run_desktop.py
 ```
 
-### Building the executable yourself
+### Building the executable
 
 ```bash
-.\build_exe.bat
-# Output: dist\DiskAnalyzer.exe
+pyinstaller disk_analyzer_desktop.spec --noconfirm
+# Output: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe (distribute the whole folder)
+```
+
+To regenerate the icon (`icon.ico` and PNGs) from `assets/icon/*.svg`, run `python scripts/build_icon.py`.
+
+### Tests
+
+```bash
+python -m pytest
 ```
 
 ---
@@ -133,43 +173,31 @@ cd frontend && npm ci && npm run build && cd ..
 
 ```text
 disk_analyzer/
-├── app_web.py              # Main entry point (FastAPI + pywebview)
-├── api.py                  # FastAPI backend: WebSocket scan, chat SSE, export, risks, temp cleaner
-├── disk_analyzer.spec      # PyInstaller build config (onefile)
-├── build_exe.bat           # One-click build script
-├── run_admin.bat           # Development launcher
-├── requirements.txt        # Pinned Python dependencies
+├── run_desktop.py              # Desktop launcher (asks for administrator rights)
+├── disk_analyzer_desktop.spec  # PyInstaller build (onedir)
+├── desktop/                    # Native interface (PySide6 + QML)
+│   ├── app.py                  # Window, engine and bridges to QML
+│   ├── scan_controller.py      # Scan, index, totals, deletion and cleanup
+│   ├── file_model.py           # Paged file list (filters, sorting, marks)
+│   ├── analysis.py             # Folders, duplicates and regenerable dependencies
+│   ├── chat_controller.py      # AI assistant (providers, models, history)
+│   ├── system_controller.py    # System information and processes
+│   ├── theme.py                # 19 themes with contrast-checked colours
+│   └── qml/                    # Screens and components
 ├── core/
-│   ├── models.py           # Data classes: FileEntry, FolderNode, ScanResult
-│   ├── scanner.py          # DFS scanner, heavy folder detection, MD5 duplicate verification
-│   ├── risk_detector.py    # Post-scan risk analysis
-│   └── trash.py            # Recycle Bin, safe permanent delete, symlink guard
-├── chatbot/
-│   ├── config.py           # API key storage (Windows Credential Manager) and model config
-│   ├── context_builder.py  # Builds system prompt from scan metadata + glossary
-│   └── providers/
-│       ├── base.py         # Abstract AIProvider base class
-│       ├── gemini.py       # Google Gemini
-│       ├── groq_p.py       # Groq
-│       ├── claude.py       # Anthropic Claude
-│       ├── ollama.py       # Ollama local
-│       ├── lmstudio.py     # LM Studio local
-│       ├── llamacpp.py     # llama.cpp (llama-server) local
-│       └── local_http.py   # HTTP y conversiones multimodales locales
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx                         # Main component
-│   │   ├── components/chat/                # ChatMarkdown, Mermaid, action bar
-│   │   ├── components/files/               # Virtualized file table
-│   │   ├── components/modals/              # Settings, temp cleaner, risk alerts
-│   │   └── components/visualizations/      # Treemap, timeline, bar chart
-│   └── dist/               # Pre-built production assets (served by FastAPI)
-├── utils/
-│   ├── formatters.py       # Byte and percentage formatting
-│   └── logger.py           # Rotating file logger
-└── tests/
-    ├── test_scanner.py     # Scanner unit tests
-    └── test_api.py         # 43 API endpoint integration tests
+│   ├── scanner.py              # Multithreaded scanner, MD5 duplicate verification
+│   ├── scan_store.py           # SQLite index of the scan
+│   ├── risk_detector.py        # Post-scan risk analysis
+│   ├── temp_files.py           # Temp folders, per-file cleanup, open browsers
+│   ├── system_info.py          # Hardware, disks and processes (WMI/psutil)
+│   └── trash.py                # Recycle Bin, protected permanent delete
+├── chatbot/                    # Providers, keys and context sent to the AI
+├── assets/icon/                # Icon sources (SVG)
+├── utils/                      # Formatting and logger
+├── tests/
+│
+├── app_web.py, api.py          # Previous web interface (1.x), still available
+└── frontend/                   # React frontend of the web interface
 ```
 
 ---
@@ -178,62 +206,43 @@ disk_analyzer/
 
 ```mermaid
 flowchart TD
-    A[DiskScanner thread] -->|WebSocket batches| B[file_batch / folder / progress / done]
-    B --> C[React: allFilesRef accumulation]
-    C -->|flush every 500ms| D[VirtualList render]
-    E[POST /api/chat] -->|SSE stream| F[ChatMarkdown + MermaidDiagram]
-    G[scan done] -->|GET /api/risks| H[RiskAlertsPanel]
+    A[DiskScanner threads] -->|file batches| B[Consumer thread]
+    B -->|bulk insert| C[(ScanStore · SQLite)]
+    B -->|progress snapshots| D[ScanController]
+    C -->|pages of 200| E[FileListModel]
+    D -->|properties and signals| F[QML interface]
+    E --> F
+    F -->|Ctrl+K| G[ChatController]
+    G -->|streaming| H[Gemini · Groq · Claude · Ollama · LM Studio · llama.cpp]
 ```
 
-### WebSocket Message Types
+---
 
-| Type | Fields |
-|---|---|
-| `start` | `root` |
-| `folder` | `path`, `size`, `file_count` |
-| `file_batch` | `entries: list[dict]` |
-| `progress` | `done`, `total`, `current`, `bytes` |
-| `heavy_folder` | `path`, `name`, `parent`, `size` |
-| `done` | `total_bytes`, `elapsed`, `duplicates`, `errors` |
+## Previous Web Interface (1.x)
 
-### API Endpoints
+The web interface (FastAPI + React inside pywebview) is still in the repository while the remaining features are moved to the desktop app. Export to CSV/JSON/HTML, scan history, favourites, the folder comparator, treemap/timeline views, Mermaid diagrams and image attachments in the chat are only available there for now.
 
-| Method | Path | Description |
-|---|---|---|
-| `WS` | `/ws/scan` | Real-time scan messages |
-| `GET` | `/api/drives` | List available drives |
-| `GET` | `/api/disk-info` | Disk usage for a given path |
-| `POST` | `/api/chat` | SSE streaming AI chat |
-| `GET` | `/api/config` | Load saved config (keys masked) |
-| `POST` | `/api/config` | Save API keys and model names |
-| `GET` | `/api/providers/status` | Check availability of all providers |
-| `POST` | `/api/providers/test` | Send a real minimal call to a provider and return its response |
-| `GET` | `/api/ollama/models` | List locally installed Ollama models |
-| `GET` | `/api/lmstudio/models` | List models exposed by the local LM Studio server |
-| `GET` | `/api/llamacpp/models` | List chat models exposed by the local llama.cpp server |
-| `GET` | `/api/models/{gemini\|groq\|claude}` | List chat models available to the configured API key (static list as fallback) |
-| `POST` | `/api/export` | Export scan as CSV, JSON, or HTML |
-| `GET` | `/api/risks` | Post-scan risk analysis |
-| `GET` | `/api/temp-files` | Scan temp/cache directories |
-| `POST` | `/api/temp-clean` | Delete selected temp files |
-| `POST` | `/api/open-in-explorer` | Open a path in Windows Explorer |
-| `POST` | `/api/trash` | Move file to Recycle Bin |
-| `POST` | `/api/delete-permanent` | Permanently delete file (with system path guard) |
+```bash
+cd frontend && npm ci && npm run build && cd ..
+.\run_admin.bat
+```
 
 ---
 
 ## Security & Privacy
 
-- **Secure credential storage** — API keys stored in the Windows Credential Manager, never in plain text files.
-- **Symlink traversal guard** — Recycle Bin and permanent delete check resolved symlink targets against protected paths.
-- **Protected permanent deletion** — Rejects critical system paths (`C:\`, `C:\Windows`, `C:\System32`, etc.) and their ancestors.
-- **Temp cleaner path validation** — Every path validated against known temp roots before deletion.
-- **No `shell=True`** — Subprocesses use argument lists — no command injection risk.
-- **Input validation** — All API endpoints validate path lengths, characters, and drive letters.
-- **AI sees metadata only** — The chatbot receives names, sizes, paths and categories. It never reads file contents.
-- **XSS-safe Mermaid** — `securityLevel: "strict"` + DOM rendering instead of `innerHTML` injection.
-- **HTML export XSS-safe** — All values escaped with `html.escape()`.
-- **CORS restricted** — API only accepts requests from `localhost` / `127.0.0.1`.
+- **Secure credential storage.** API keys live in the Windows Credential Manager, never in plain-text files.
+- **Protected deletion.** Critical system paths (`C:\`, `C:\Windows`, `System32`…) and their parents are rejected, and symlink targets are checked before deleting.
+- **Explicit confirmation.** Permanent delete asks first and can only be confirmed with a click.
+- **Safe temp cleanup.**
+  - Only known temp folders can be emptied.
+  - Links and junctions inside them are removed without following them.
+- **The AI sees metadata only.** It receives names, sizes, paths and categories, never file contents.
+- **No `shell=True`.** Subprocesses use argument lists, so there is no command-injection risk.
+- **Web interface.**
+  - CORS is limited to `localhost`.
+  - Input validation on every endpoint.
+  - Mermaid runs in strict mode and the HTML export is escaped.
 
 ---
 
@@ -253,73 +262,80 @@ See the `LICENSE` file for full terms.
 <a id="español"></a>
 # Disk Analyzer (DKA) — Español
 
-[![Version](https://img.shields.io/badge/version-1.0.1-6366f1.svg)]()
+[![Version](https://img.shields.io/badge/version-2.0.0-6366f1.svg)](CHANGELOG.md#español)
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](#licencia)
 [![OS: Windows](https://img.shields.io/badge/OS-Windows%2010%2F11-lightgrey.svg)]()
 
-Analizador de espacio en disco moderno para Windows con **Asistente de IA integrado**. Escanea tu disco en segundos, visualiza qué consume tu almacenamiento y pregunta al chatbot qué hacer — todo desde una interfaz oscura y fluida.
+Analizador de espacio en disco para Windows con **asistente de IA integrado**. Analiza una unidad, mira qué ocupa espacio, límpiala con seguridad y pregunta al asistente qué hacer.
+
+> ### 🆕 Novedades de la 2.0.0
+> Disk Analyzer es ahora una **aplicación de escritorio nativa** (PySide6 + Qt Quick) con ventana y lanzador propios. Ya no usa navegador ni servidor web local.
+> - Nuevo mapa de puntos de la unidad y lista de archivos manejable con el teclado.
+> - Secciones Carpetas, Duplicados, Limpieza, Riesgos y Sistema.
+> - Analizar C: entera es unas 8 veces más rápido: unos 42 s en lugar de 346 s en nuestro equipo de pruebas.
+> - El chat permite cambiar de modelo y editar y reenviar mensajes.
+> - Menú del clic derecho en los archivos y 19 temas.
+>
+> **Lista completa de cambios en el [Changelog](CHANGELOG.md#español).**
 
 ---
 
 ## ⬇️ Descarga
 
-> **No requiere Python ni Node.js — descarga y ejecuta directamente.**
+Descarga la última versión publicada desde la **[página de Releases](https://github.com/Lizzen/disk_analyzer/releases/latest)**.
 
-**[⬇ Descargar DiskAnalyzer.exe (v1.0.1)](https://github.com/Lizzen/disk_analyzer/releases/latest/download/DiskAnalyzer.exe)**
+> La versión 2.0.0 aún no está publicada. Hasta entonces, Releases ofrece la versión 1.x (interfaz web). Para probar la 2.0.0 ya, [ejecútala desde el código](#ejecutar-desde-el-código-fuente).
 
-O visita la [página de Releases](https://github.com/Lizzen/disk_analyzer/releases/latest) para ver todas las versiones.
-
-> Windows pedirá permisos de administrador al lanzar la app — necesario para escanear todas las carpetas del disco con precisión.
+Windows pide permisos de administrador al abrir la app. Hacen falta para analizar todas las carpetas del disco.
 
 ---
 
-## Características Principales
+## Características principales
 
-### Escaneo y Análisis
-- **Escaneo Multihilo Rápido** — DFS con `os.scandir()` y `ThreadPoolExecutor`, resultados en tiempo real.
-- **Detección de Carpetas Pesadas** — `node_modules`, `.git`, `__pycache__`, `venv`, `ShaderCache` etc. reportados con tamaño total sin indexación completa.
-- **Detección de Duplicados MD5** — Mismo nombre + tamaño → verificado por hash MD5 en segundo plano.
-- **Alertas de Riesgo** — Análisis automático post-escaneo: ejecutables en TEMP, archivos grandes sin extensión, carpetas anómalamente grandes, duplicados que desperdician más de 500 MB.
-- **Historial de Escaneos** — Últimos 10 escaneos persistidos localmente para comparación rápida.
+### Análisis
+- **Análisis multihilo rápido.** Los resultados aparecen en directo. Los archivos se guardan en un índice SQLite local, así que listas de más de 1 millón de archivos siguen yendo fluidas.
+- **Mapa de puntos de la unidad.** Cada punto es una cantidad fija de espacio, coloreada por tipo de archivo. Pasa el ratón para ver el detalle y pulsa para filtrar; se puede plegar a una barra.
+- **Archivos.** Los más grandes, con filtros por nombre, tipo, carpeta o «sin abrir en 6 meses».
+- **Carpetas.** Navegación por niveles para ver cuánto ocupa cada subcarpeta.
 
-### Visualización y Navegación
-- **Tabla Virtualizada** — Virtualizador propio — fluido con más de 1M de archivos.
-- **Múltiples Vistas** — Árbol de carpetas, tabla de archivos, gráfica de barras, treemap, línea de tiempo.
-- **Filtrado Dinámico** — Pills de categoría, selector de tamaño mínimo, búsqueda por nombre, filtro por último acceso (6 meses / 1 año / 2 años).
-- **Favoritos y Comparador** — Fija rutas frecuentes y compara dos carpetas lado a lado.
+### Limpieza
+- **Duplicados.** Mismo nombre y tamaño, verificados por contenido bajo demanda: un grupo solo se marca como idéntico si todos sus archivos coinciden. Los grupos de programas y AppData se ocultan y se protegen.
+- **Limpieza.**
+  - Los temporales de Windows y las cachés de Chrome/Edge/Firefox se borran para siempre; lo que está en uso se salta.
+  - Las dependencias de proyectos que se pueden regenerar (`node_modules`, `venv`, `__pycache__`, `.next`…) van a la papelera.
+- **Menú del clic derecho.** Abrir ubicación, preguntar a la IA, copiar ruta, ver solo esa carpeta, filtrar por tipo, mover a la papelera y eliminar para siempre.
+- **Riesgos.** Alertas tras el análisis, como ejecutables en TEMP, archivos enormes sin extensión, carpetas anómalas o espacio perdido en duplicados.
 
-### Gestión de Archivos
-- **Menú Contextual** — Clic derecho para abrir en Explorador, copiar ruta, adjuntar al chat, Papelera o borrado permanente.
-- **Limpiador de Temporales** — Limpieza selectiva de cachés de Chrome/Edge/Firefox, carpetas temp de Windows y miniaturas.
-- **Exportación** — CSV, JSON o informe HTML independiente con gráficas CSS y tablas completas.
+### Sistema
+- **Sistema.** Equipo, CPU, RAM, GPU, discos físicos con su estado de salud y procesos en vivo. Carga en unos 2 segundos y se precarga en segundo plano poco después de abrir la app.
 
-### Interfaz y Temas
-- **12 Temas Visuales** — Dark Void, Midnight Blue, Forest Dark, Light Vanilla, Profile Neon, Profile Pastel, Dark Premium, Dracula, Nord, Tokyo Night, Catppuccin Mocha, GitHub Dark — cambiables en vivo desde Ajustes.
-- **Notificaciones Toast** — Toasts discretos confirman el fin del escaneo, acciones de portapapeles y más.
-
-### Asistente IA
-- **Chatbot Integrado** — Chat con streaming y acceso completo a los metadatos del escaneo.
-- **Generación de Diagramas Mermaid** — La IA puede renderizar flowcharts, mapas de arquitectura y diagramas de estructura directamente en el chat.
-- **Entrada Multimodal** — Adjunta imágenes (PNG/JPEG/WebP, máx. 5 MB) a los mensajes.
-- **Modelos actuales** — Listas de Gemini, Groq y Claude (actualizadas en noviembre de 2026) con búsqueda, filtros por etiqueta y un botón **API** que muestra los modelos disponibles para tu clave. Los ids retirados guardados en ajustes antiguos se migran automáticamente.
-- **Documentación Integrada** — Guías expandibles en Ajustes sobre cómo usar la app y configurar claves de API.
+### Interfaz
+- **Pensada para el teclado.** Cada acción tiene su atajo (ver [Atajos de teclado](#atajos-de-teclado)).
+- **19 temas.**
+  - **Grafito** (por defecto), **Negro** y **Perlado oscuro**.
+  - Dark Void, Midnight Blue, Forest Dark, Dark Premium, Profile Neon, Crystal Dark, Crystal Dusk, Dracula, Nord, Tokyo Night, Catppuccin Mocha y GitHub Dark.
+  - Temas claros: Perlado claro, Light Vanilla, Profile Pastel y Crystal Mist.
+- **Paneles plegables.** Menú izquierdo (Ctrl+B), panel derecho (Ctrl+J) y el mapa.
+- **Documentación integrada.** En Ajustes › Documentación.
 
 ---
 
-## Asistente IA
+## Asistente de IA
 
-El panel derecho incluye un chatbot con acceso a los resultados de tu escaneo:
+Se abre con **Ctrl+K**. Conoce tu último análisis: carpetas, archivos más grandes, categorías y duplicados. Pregúntale cosas como:
 
-- *"¿Qué está ocupando más espacio?"*
-- *"¿Puedo borrar los archivos de caché de forma segura?"*
-- *"¿Cuáles de estos duplicados debo eliminar?"*
-- *"Muéstrame la estructura de carpetas como diagrama."*
-- *"Dibuja un flowchart de cómo funciona el scanner."*
+- *«¿Qué puedo borrar sin riesgo?»*
+- *«¿Qué es lo que más ocupa?»*
+- *«¿Los duplicados son seguros de borrar?»*
 
-Haz clic derecho en cualquier archivo y selecciona **Adjuntar al chat** para darle contexto específico a la IA.
+El asistente también se puede usar así:
 
-### Proveedores Soportados
+- **Pregunta por un archivo o una alerta.** Clic derecho en un archivo › *Preguntar a la IA*, o el botón de cualquier alerta de riesgo.
+- **Elige proveedor y modelo** desde las etiquetas de la parte superior del chat.
+- **Edita y reenvía** una pregunta, o **regenera** una respuesta. Pasa el ratón por el mensaje para ver los botones; con la caja vacía, ↑ edita tu última pregunta.
+
+### Proveedores soportados
 
 | Proveedor | Modelos | Tier gratuito | Requiere key |
 |---|---|---|---|
@@ -332,15 +348,20 @@ Haz clic derecho en cualquier archivo y selecciona **Adjuntar al chat** para dar
 
 ### Configurar la IA
 
-1. Abre el panel **⚙ configuración** en la cabecera del chat.
-2. Pestaña **🔑 Keys** — introduce tu API key del proveedor deseado.
-3. Pestaña **🤖 Modelos** — selecciona un modelo de la lista (busca o filtra por etiqueta). Para Ollama, LM Studio o llama.cpp, pulsa **↺ detectar** para cargar los modelos locales.
-   Ollama usa `http://127.0.0.1:11434`; LM Studio usa por defecto su servidor compatible con OpenAI en `http://127.0.0.1:1234/v1`. Puedes cambiarlos con `OLLAMA_HOST` y `LM_STUDIO_URL`.
-   llama.cpp usa `llama-server` en `http://127.0.0.1:9931` (su puerto por defecto desde octubre de 2026; la app también prueba el antiguo `8080`). Cámbialo en la pestaña Modelos o con `LLAMACPP_URL`; si el servidor usa `--api-key`, define `LLAMACPP_API_KEY`.
-4. Pulsa el botón **Probar** en la tarjeta de cada key para hacer una llamada real mínima y verificar la conexión.
-5. Pulsa **Guardar** — las claves se guardan en el Administrador de Credenciales de Windows. Los modelos y ajustes no sensibles se guardan en `%APPDATA%\DiskAnalyzer\settings.json`.
+1. Abre **Ajustes › Asistente de IA** (Ctrl+,), o *Configurar claves y modelos…* desde el menú de proveedor del chat.
+2. Despliega un proveedor y pega su clave de API. Se guarda en el Administrador de credenciales de Windows.
+3. Elige un modelo. *Consultar API* muestra los modelos disponibles para tu clave, y *Buscar en el servidor* lista los modelos locales de Ollama, LM Studio y llama.cpp.
+4. Pulsa **Probar conexión** para hacer una llamada real mínima y luego **Usar en el chat**.
 
----
+Direcciones de los servidores locales:
+
+- **Ollama** usa `http://127.0.0.1:11434`. Se cambia con `OLLAMA_HOST`.
+- **LM Studio** usa `http://127.0.0.1:1234/v1`. Se cambia con `LM_STUDIO_URL`.
+- **llama.cpp** usa `llama-server` en `http://127.0.0.1:9931`, y la app también prueba el antiguo puerto `8080`.
+  - Cambia la dirección en su fila de ajustes o con `LLAMACPP_URL`.
+  - Si el servidor usa `--api-key`, define `LLAMACPP_API_KEY`.
+
+La temperatura y la longitud máxima de respuesta están en **Ajustes › Parámetros del chat**.
 
 ### Validación manual de proveedores locales
 
@@ -354,7 +375,30 @@ python scripts/validate_local_providers.py lmstudio --expect down
 python scripts/validate_local_providers.py llamacpp --expect up --send
 ```
 
-## Capturas de Pantalla
+---
+
+## Atajos de teclado
+
+| Tecla | Acción |
+|---|---|
+| `1` … `6` | Archivos, Carpetas, Duplicados, Limpieza, Riesgos, Sistema |
+| `Ctrl+K` | Abrir o cerrar el asistente |
+| `Ctrl+,` | Ajustes |
+| `Ctrl+B` / `Ctrl+J` | Plegar el menú izquierdo / el panel derecho |
+| `F5` | Volver a analizar la unidad |
+| `/` | Filtrar la lista por nombre o ruta |
+| `↑` `↓` | Moverse por la lista |
+| `Espacio` | Marcar o desmarcar el archivo |
+| `Intro` | Abrir su carpeta en el Explorador |
+| `Supr` | Mover a la papelera los marcados (o el actual) |
+| `Mayús+Supr` | Eliminar para siempre (pide confirmación) |
+| `Menú` / `Mayús+F10` | Opciones del archivo (también clic derecho) |
+| `Esc` | Quitar marcas y filtros |
+| `F1` | Ver todos los atajos |
+
+---
+
+## Capturas de pantalla
 
 *(Añade aquí capturas de la aplicación)*
 
@@ -362,72 +406,63 @@ python scripts/validate_local_providers.py llamacpp --expect up --send
 
 ## Ejecutar desde el código fuente
 
-Requisitos: **Windows 10/11**, **Python 3.11+**, **Node.js 18+**
+Requisitos: **Windows 10/11** y **Python 3.11+**. La app de escritorio no necesita Node.js.
 
 ```bash
 git clone https://github.com/Lizzen/disk_analyzer.git
 cd disk_analyzer
-
-# Instalar dependencias Python
 pip install -r requirements.txt
 
-# Compilar frontend (solo una vez, o tras cambios en el frontend)
-cd frontend && npm ci && npm run build && cd ..
-
-# Lanzar (doble clic o desde terminal)
-.\run_admin.bat
+# Lanzar (pide permisos de administrador)
+python run_desktop.py
 ```
 
 ### Compilar el ejecutable
 
 ```bash
-.\build_exe.bat
-# Resultado: dist\DiskAnalyzer.exe
+pyinstaller disk_analyzer_desktop.spec --noconfirm
+# Resultado: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe (distribuye la carpeta entera)
+```
+
+Para regenerar el icono (`icon.ico` y PNG) desde `assets/icon/*.svg`, ejecuta `python scripts/build_icon.py`.
+
+### Tests
+
+```bash
+python -m pytest
 ```
 
 ---
 
-## Estructura del Proyecto
+## Estructura del proyecto
 
 ```text
 disk_analyzer/
-├── app_web.py              # Punto de entrada principal (FastAPI + pywebview)
-├── api.py                  # Backend FastAPI: WebSocket scan, chat SSE, export, riesgos, limpiador temp
-├── disk_analyzer.spec      # Configuración de compilación PyInstaller (onefile)
-├── build_exe.bat           # Script de compilación con un clic
-├── run_admin.bat           # Lanzador de desarrollo
-├── requirements.txt        # Dependencias Python con versiones fijadas
+├── run_desktop.py              # Lanzador de escritorio (pide permisos de administrador)
+├── disk_analyzer_desktop.spec  # Compilación PyInstaller (carpeta)
+├── desktop/                    # Interfaz nativa (PySide6 + QML)
+│   ├── app.py                  # Ventana, motor y puentes con QML
+│   ├── scan_controller.py      # Análisis, índice, totales, borrado y limpieza
+│   ├── file_model.py           # Lista paginada de archivos (filtros, orden, marcas)
+│   ├── analysis.py             # Carpetas, duplicados y dependencias regenerables
+│   ├── chat_controller.py      # Asistente de IA (proveedores, modelos, historial)
+│   ├── system_controller.py    # Información del sistema y procesos
+│   ├── theme.py                # 19 temas con colores de contraste comprobado
+│   └── qml/                    # Pantallas y componentes
 ├── core/
-│   ├── models.py           # Clases de datos: FileEntry, FolderNode, ScanResult
-│   ├── scanner.py          # Scanner DFS, detección carpetas pesadas, duplicados MD5
-│   ├── risk_detector.py    # Análisis de riesgos post-escaneo
-│   └── trash.py            # Papelera, borrado permanente, guardia de symlinks
-├── chatbot/
-│   ├── config.py           # API keys (Administrador de Credenciales) y config de modelos
-│   ├── context_builder.py  # Construye el system prompt desde metadatos del escaneo
-│   └── providers/
-│       ├── base.py         # Clase base abstracta AIProvider
-│       ├── gemini.py       # Google Gemini
-│       ├── groq_p.py       # Groq
-│       ├── claude.py       # Anthropic Claude
-│       ├── ollama.py       # Ollama local
-│       ├── lmstudio.py     # LM Studio local
-│       ├── llamacpp.py     # llama.cpp (llama-server) local
-│       └── local_http.py   # HTTP y conversiones multimodales locales
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx                         # Componente principal
-│   │   ├── components/chat/                # ChatMarkdown, Mermaid, barra de acciones
-│   │   ├── components/files/               # Tabla de archivos virtualizada
-│   │   ├── components/modals/              # Ajustes, limpiador temp, alertas de riesgo
-│   │   └── components/visualizations/      # Treemap, línea de tiempo, gráfica de barras
-│   └── dist/               # Assets de producción pre-compilados (servidos por FastAPI)
-├── utils/
-│   ├── formatters.py       # Formateo de bytes y porcentajes
-│   └── logger.py           # Logger con rotación de archivos
-└── tests/
-    ├── test_scanner.py     # Tests unitarios del scanner
-    └── test_api.py         # 43 tests de integración de endpoints API
+│   ├── scanner.py              # Analizador multihilo, verificación MD5 de duplicados
+│   ├── scan_store.py           # Índice SQLite del análisis
+│   ├── risk_detector.py        # Análisis de riesgos
+│   ├── temp_files.py           # Carpetas temporales, limpieza archivo a archivo, navegadores abiertos
+│   ├── system_info.py          # Hardware, discos y procesos (WMI/psutil)
+│   └── trash.py                # Papelera y borrado permanente protegido
+├── chatbot/                    # Proveedores, claves y contexto que recibe la IA
+├── assets/icon/                # Fuentes del icono (SVG)
+├── utils/                      # Formato y registro
+├── tests/
+│
+├── app_web.py, api.py          # Interfaz web anterior (1.x), todavía disponible
+└── frontend/                   # Frontend React de la interfaz web
 ```
 
 ---
@@ -436,95 +471,64 @@ disk_analyzer/
 
 ```mermaid
 flowchart TD
-    A[Hilo Worker: DiskScanner] -->|WebSocket en lotes| B[file_batch / folder / progress / done]
-    B --> C[React: acumulación en allFilesRef / foldersRef]
-    C -->|flush cada 500ms| D[Estado React / VirtualList render]
-    E[POST /api/chat] -->|SSE chunks agrupados 30ms| F[ChatMarkdown + MermaidDiagram]
-    G[scan done] -->|GET /api/risks| H[RiskAlertsPanel]
+    A[Hilos de DiskScanner] -->|lotes de archivos| B[Hilo consumidor]
+    B -->|inserción masiva| C[(ScanStore · SQLite)]
+    B -->|progreso| D[ScanController]
+    C -->|páginas de 200| E[FileListModel]
+    D -->|propiedades y señales| F[Interfaz QML]
+    E --> F
+    F -->|Ctrl+K| G[ChatController]
+    G -->|streaming| H[Gemini · Groq · Claude · Ollama · LM Studio · llama.cpp]
 ```
 
-### Tipos de Mensajes WebSocket
-
-| Tipo | Campos |
-|---|---|
-| `start` | `root` |
-| `folder` | `path`, `size`, `file_count` |
-| `file_batch` | `entries: list[dict]` |
-| `progress` | `done`, `total`, `current`, `bytes` |
-| `heavy_folder` | `path`, `name`, `parent`, `size` |
-| `done` | `total_bytes`, `elapsed`, `duplicates`, `errors` |
-
-### Endpoints de la API
-
-| Método | Ruta | Descripción |
-|---|---|---|
-| `WS` | `/ws/scan` | Mensajes de escaneo en tiempo real |
-| `GET` | `/api/drives` | Lista las unidades disponibles |
-| `GET` | `/api/disk-info` | Uso de disco para una ruta dada |
-| `POST` | `/api/chat` | Chat con IA vía SSE streaming |
-| `GET` | `/api/config` | Carga configuración guardada (keys enmascaradas) |
-| `POST` | `/api/config` | Guarda API keys y nombres de modelos |
-| `GET` | `/api/providers/status` | Comprueba disponibilidad de todos los proveedores |
-| `POST` | `/api/providers/test` | Hace una llamada real mínima a un proveedor y devuelve su respuesta |
-| `GET` | `/api/ollama/models` | Lista los modelos Ollama instalados localmente |
-| `GET` | `/api/lmstudio/models` | Lista los modelos expuestos por el servidor local de LM Studio |
-| `GET` | `/api/llamacpp/models` | Lista los modelos de chat expuestos por el servidor local de llama.cpp |
-| `GET` | `/api/models/{gemini\|groq\|claude}` | Lista los modelos de chat disponibles para la API key configurada (con la lista estática como respaldo) |
-| `POST` | `/api/export` | Exporta el escaneo como CSV, JSON o HTML |
-| `GET` | `/api/risks` | Análisis de riesgos post-escaneo |
-| `GET` | `/api/temp-files` | Escanea directorios temporales/caché |
-| `POST` | `/api/temp-clean` | Elimina archivos temporales seleccionados |
-| `POST` | `/api/open-in-explorer` | Abre una ruta en el Explorador de Windows |
-| `POST` | `/api/trash` | Mueve un archivo a la Papelera de reciclaje |
-| `POST` | `/api/delete-permanent` | Elimina permanentemente (con protección de rutas del sistema) |
-
 ---
 
-## Código de Colores en la Tabla
-
-| Color | Significado |
-|---|---|
-| Rojo | > 1 GB |
-| Naranja | > 100 MB |
-| Azul | > 10 MB |
-| Morado | Archivo de caché / temporal |
-| Alternado oscuro | Resto de archivos |
-
----
-
-## Categorías de Archivos Detectadas
+## Categorías de archivos
 
 | Categoría | Extensiones |
 |---|---|
-| Videos | `.mp4`, `.mkv`, `.avi`, `.mov`, `.wmv`, `.ts`… |
+| Vídeos | `.mp4`, `.mkv`, `.avi`, `.mov`, `.wmv`, `.ts`… |
 | Imágenes | `.jpg`, `.png`, `.gif`, `.raw`, `.psd`, `.heic`… |
 | Audio | `.mp3`, `.flac`, `.wav`, `.aac`, `.opus`… |
 | Documentos | `.pdf`, `.docx`, `.xlsx`, `.txt`, `.epub`… |
-| Instaladores/ISO | `.iso`, `.exe`, `.msi`, `.zip`, `.7z`, `.rar`… |
-| Temporales/Cache | `.tmp`, `.temp`, `.log`, `.bak`, `.dmp`… |
-| Desarrollo (compilados) | `.pyc`, `.class`, `.obj`, `.pdb`… |
+| Instaladores e ISO | `.iso`, `.exe`, `.msi`, `.zip`, `.7z`, `.rar`… |
+| Temporales y caché | `.tmp`, `.temp`, `.log`, `.bak`, `.dmp`… |
+| Desarrollo | `.pyc`, `.class`, `.obj`, `.pdb`… |
 | Bases de datos | `.db`, `.sqlite`, `.mdf`… |
 
 ---
 
-## Seguridad y Privacidad
+## Interfaz web anterior (1.x)
 
-- **Almacenamiento seguro de credenciales** — API keys en el Administrador de Credenciales de Windows, nunca en texto plano.
-- **Guardia contra traversal por symlinks** — Papelera y borrado verifican el destino real de los enlaces simbólicos.
-- **Borrado permanente protegido** — Rechaza rutas críticas del sistema (`C:\`, `C:\Windows`, etc.) y sus ancestros.
-- **Validación de rutas en el limpiador** — Cada ruta se valida contra raíces temp conocidas antes de borrar.
-- **Sin `shell=True`** — Los subprocesos usan listas de argumentos — sin riesgo de inyección de comandos.
-- **Validación de entrada** — Todos los endpoints validan longitud de ruta, caracteres y letras de unidad.
-- **La IA solo ve metadatos** — El chatbot recibe nombres, tamaños, rutas y categorías. Nunca lee contenidos de archivos.
-- **Mermaid XSS-safe** — `securityLevel: "strict"` + renderizado DOM en lugar de inyección de `innerHTML`.
-- **Exportación HTML XSS-safe** — Todos los valores escapados con `html.escape()`.
-- **CORS restringido** — La API solo acepta peticiones desde `localhost` / `127.0.0.1`.
+La interfaz web (FastAPI + React dentro de pywebview) sigue en el repositorio mientras se pasan a la app de escritorio las funciones que faltan. Por ahora solo están allí la exportación a CSV/JSON/HTML, el historial de análisis, los favoritos, el comparador de carpetas, las vistas de treemap y línea de tiempo, y los diagramas Mermaid e imágenes adjuntas en el chat.
+
+```bash
+cd frontend && npm ci && npm run build && cd ..
+.\run_admin.bat
+```
+
+---
+
+## Seguridad y privacidad
+
+- **Credenciales seguras.** Las claves de API se guardan en el Administrador de credenciales de Windows, nunca en texto plano.
+- **Borrado protegido.** Se rechazan las rutas críticas del sistema (`C:\`, `C:\Windows`, `System32`…) y sus carpetas padre, y se comprueba el destino real de los enlaces simbólicos antes de borrar.
+- **Confirmación explícita.** El borrado permanente pregunta antes y solo se confirma con un clic.
+- **Limpieza segura.**
+  - Solo se pueden vaciar carpetas temporales conocidas.
+  - Los enlaces y uniones (junctions) que contienen se quitan sin entrar en ellos.
+- **La IA solo ve metadatos.** Recibe nombres, tamaños, rutas y categorías, nunca el contenido de los archivos.
+- **Sin `shell=True`.** Los subprocesos usan listas de argumentos, así que no hay riesgo de inyección de comandos.
+- **Interfaz web.**
+  - CORS limitado a `localhost`.
+  - Validación de entrada en todos los endpoints.
+  - Mermaid en modo estricto y exportación HTML escapada.
 
 ---
 
 ## Licencia
 
-**Licencia Libre y No Comercial.**
+**Licencia libre y no comercial.**
 
 - **Permitido:** Usar, ver, modificar y compartir mejoras libremente.
 - **Prohibido:** Vender, cobrar por distribución o integrar en productos comerciales.

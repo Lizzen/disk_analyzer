@@ -35,6 +35,7 @@ build/
 #dist/
 *.spec
 !disk_analyzer.spec
+!disk_analyzer_desktop.spec
 
 # Scripts de debug/fix de un solo uso (nunca commitear)
 check*.js
@@ -52,3 +53,6 @@ modern_debug.log
 node_modules/
 package-lock.json
 !frontend/package-lock.json
+
+# Ejecutable de la interfaz nativa (carpeta generada por PyInstaller)
+dist/DiskAnalyzer-Desktop/

@@ -35,3 +35,6 @@ class ScanResult:
     duplicates: dict = field(default_factory=dict)      # (name,size) -> [paths]
     elapsed: float = 0.0
     heavy_folders: list = field(default_factory=list)   # [{"path","name","parent","size"}]
+    # Recuentos totales cuando files/folders son solo una muestra (0 = usar len())
+    file_count: int = 0
+    folder_count: int = 0
