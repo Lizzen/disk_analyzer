@@ -30,34 +30,13 @@ Rectangle {
         anchors.leftMargin: 14
         spacing: 0
 
-        Canvas {
-            id: logo
-            Layout.preferredWidth: 18
-            Layout.preferredHeight: 18
+        Image {
+            Layout.preferredWidth: 20
+            Layout.preferredHeight: 20
             Layout.rightMargin: 10
-            property var cats: bar.th.cats
-            onCatsChanged: requestPaint()
-            onPaint: {
-                var ctx = getContext("2d");
-                ctx.reset();
-                var parts = [["Videos", 0.30], ["Desarrollo (compilados)", 0.25], ["Instaladores/ISO", 0.17], ["Imagenes", 0.10]];
-                var a = -Math.PI / 2, r = 9;
-                ctx.beginPath();
-                ctx.roundedRect(0, 0, 18, 18, 5, 5);
-                ctx.clip();
-                ctx.fillStyle = bar.th.line2;
-                ctx.fillRect(0, 0, 18, 18);
-                for (var i = 0; i < parts.length; i++) {
-                    var b = a + parts[i][1] * Math.PI * 2;
-                    ctx.beginPath();
-                    ctx.moveTo(9, 9);
-                    ctx.arc(9, 9, 14, a, b);
-                    ctx.closePath();
-                    ctx.fillStyle = cats[parts[i][0]];
-                    ctx.fill();
-                    a = b;
-                }
-            }
+            source: "../../assets/icon/logo-small.png"
+            smooth: true
+            mipmap: true
         }
 
         Text {

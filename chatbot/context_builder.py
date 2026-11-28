@@ -119,8 +119,10 @@ def build_context(
     lines.append("\n\n[CONTEXTO DEL DISCO — ÚLTIMO ESCANEO]")
     lines.append(f"Ruta escaneada: {scan.root_path}")
     lines.append(f"Espacio total analizado: {format_size(scan.total_bytes)}")
-    lines.append(f"Carpetas encontradas: {len(scan.folders):,}")
-    lines.append(f"Archivos encontrados: {len(scan.files):,}")
+    folder_count = getattr(scan, "folder_count", 0) or len(scan.folders)
+    file_count = getattr(scan, "file_count", 0) or len(scan.files)
+    lines.append(f"Carpetas encontradas: {folder_count:,}")
+    lines.append(f"Archivos encontrados: {file_count:,}")
     if scan.elapsed:
         lines.append(f"Tiempo de escaneo: {scan.elapsed:.1f}s")
 
@@ -129,11 +131,13 @@ def build_context(
         return f[key] if isinstance(f, dict) else getattr(f, key)
 
     # ── Resumen por categoría ─────────────────────────────────────────────────
-    cat_totals: dict[str, int] = {}
-    for f in scan.files:
-        cat  = _get(f, "category")
-        size = _get(f, "size")
-        cat_totals[cat] = cat_totals.get(cat, 0) + size
+    # Si el escaneo trae los totales por categoría se usan; si no, se suman los archivos
+    cat_totals: dict[str, int] = dict(scan.categories or {})
+    if not cat_totals:
+        for f in scan.files:
+            cat  = _get(f, "category")
+            size = _get(f, "size")
+            cat_totals[cat] = cat_totals.get(cat, 0) + size
 
     if cat_totals:
         lines.append("\nResumen por categoría (espacio):")

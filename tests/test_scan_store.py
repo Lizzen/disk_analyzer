@@ -125,6 +125,35 @@ def test_scan_store_bulk_defers_indexes_until_finish(tmp_path):
         store.close(delete=True)
 
 
+def test_scan_store_bulk_keeps_last_version_of_repeated_path(tmp_path):
+    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path, bulk=True)
+    try:
+        entries = _entries()
+        store.add_files(entries)
+        store.add_files([{**entries[0], "size": 999}])   # misma ruta, otra vez
+        store.finish_bulk()
+        assert store.count() == 3
+        video = store.query(query="video")["files"][0]
+        assert video["size"] == 999
+        # tras finish_bulk la ruta es única: un nuevo add reemplaza
+        store.add_files([{**entries[0], "size": 5}])
+        assert store.count() == 3
+        assert store.remove_path(entries[0]["path"]) == 1
+    finally:
+        store.close(delete=True)
+
+
+def test_scan_store_remove_files_by_exact_path(tmp_path):
+    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path)
+    try:
+        store.add_files(_entries())
+        assert store.remove_files([r"C:\data\video.mp4", r"C:\data\no-existe.bin"]) == 1
+        assert store.count() == 2
+        assert store.remove_files([]) == 0
+    finally:
+        store.close(delete=True)
+
+
 def test_health_endpoint():
     response = TestClient(api.app).get("/api/health")
     assert response.status_code == 200

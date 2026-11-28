@@ -11,7 +11,8 @@ GridLayout {
 
     Repeater {
         model: [
-            ["1 … 5", "Ir a Archivos, Carpetas, Duplicados, Limpieza o Riesgos"],
+            ["1 … 6", "Ir a Archivos, Carpetas, Duplicados, Limpieza, Riesgos o Sistema"],
+            ["Ctrl K", "Abrir o cerrar el asistente"],
             ["Ctrl ,", "Abrir los ajustes"],
             ["Ctrl B", "Contraer o expandir el menú lateral"],
             ["Ctrl J", "Ocultar o mostrar el panel derecho"],
@@ -21,6 +22,8 @@ GridLayout {
             ["Espacio", "Marcar o desmarcar el archivo"],
             ["Intro", "Abrir su carpeta en el Explorador"],
             ["Supr", "Mover a la papelera los marcados (o el actual)"],
+            ["Mayús+Supr", "Eliminar para siempre (pide confirmación)"],
+            ["Menú", "Opciones del archivo (también clic derecho)"],
             ["Esc", "Quitar marcas y filtros"],
             ["F1", "Ver esta lista"]
         ]

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Property, QObject, QSettings, Signal, Slot
+from PySide6.QtCore import Property, QObject, QSettings, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 
 from . import fmt
 from .theme import CATEGORIES, DEFAULT_THEME, THEMES, get_theme
@@ -30,6 +31,7 @@ class ThemeController(QObject):
             {
                 "id": t["id"], "label": t["label"], "light": t["light"],
                 "bg": t["bg"], "rail": t["rail"], "side": t["side"], "text": t["text"],
+                "backdrop": t.get("backdrop"),
                 "muted": t["muted"], "line": t["line"], "accent": t["accent"],
                 "swatch": [t["cats"][c] for c in CATEGORIES[:6]],
             }
@@ -91,3 +93,40 @@ class Settings(QObject):
     @Slot(str, "QVariant")
     def set(self, key: str, value) -> None:
         self._s.setValue(key, value)
+
+
+class AppInfo(QObject):
+    """Versión y carpetas de la aplicación (sección "Acerca de")."""
+
+    @Property(str, constant=True)
+    def version(self):
+        from desktop import __version__
+        return __version__
+
+    @Property(str, constant=True)
+    def logDir(self):
+        from utils.logger import LOGS_DIR
+        return str(LOGS_DIR)
+
+    @Property(str, constant=True)
+    def configDir(self):
+        from chatbot import config as cfg
+        return str(cfg._CONFIG_DIR)  # noqa: SLF001 - misma carpeta que usa la versión web
+
+    @Slot(str)
+    def openPath(self, path: str) -> None:
+        import os
+        os.makedirs(path, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    @Slot(str)
+    def openUrl(self, url: str) -> None:
+        if url.startswith("https://"):
+            QDesktopServices.openUrl(QUrl(url))
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:
+        """Copia texto al portapapeles del sistema."""
+        from PySide6.QtGui import QGuiApplication
+
+        QGuiApplication.clipboard().setText(text)

@@ -273,6 +273,13 @@ CREATE TABLE IF NOT EXISTS files (
 );
 """
 
+# Carga masiva: sin clave primaria. Insertar en un B-tree de rutas en orden
+# aleatorio es lo más caro de la carga (≈10× más lento); el índice único sobre
+# la ruta se crea al final, de una vez, en finish_bulk().
+_BULK_TABLE_SQL = _TABLE_SQL.replace("path TEXT PRIMARY KEY", "path TEXT NOT NULL")
+
+_PATH_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS ux_files_path ON files(path)"
+
 _INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_files_size ON files(size DESC);
 CREATE INDEX IF NOT EXISTS idx_files_name ON files(name COLLATE NOCASE);
@@ -322,7 +329,7 @@ class ScanStore:
         self._conn = self._connect()
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
-        self._conn.executescript(_TABLE_SQL)
+        self._conn.executescript(_BULK_TABLE_SQL if bulk else _TABLE_SQL)
         self._bulk = bulk
         if bulk:
             # Carga masiva: el índice es una caché desechable (se borra al cerrar),
@@ -501,8 +508,8 @@ class ScanStore:
         with self._writer() as conn:
             try:
                 conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO files
+                    f"""
+                    INSERT {"" if self._bulk else "OR REPLACE "}INTO files
                     (path, name, size, category, extension, is_cache, parent_dir, mtime, atime)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -553,15 +560,41 @@ class ScanStore:
         """Elimina la fila de `path` y, si era carpeta, todas las que cuelgan de ella."""
         return self.remove_path_measured(path)[0]
 
+    def remove_files(self, paths: Iterable[str]) -> int:
+        """Quita del índice una lista de archivos (ruta exacta). Devuelve cuántos había."""
+        rows = [(str(p),) for p in paths if p]
+        if not rows:
+            return 0
+        with self._writer() as conn:
+            try:
+                before = conn.total_changes
+                conn.executemany("DELETE FROM files WHERE path = ?", rows)
+                conn.commit()
+                return conn.total_changes - before
+            except BaseException:
+                conn.rollback()
+                raise
+
     @property
     def bulk(self) -> bool:
         return self._bulk
 
     def finish_bulk(self) -> None:
-        """Termina la carga masiva: crea los índices secundarios (idempotente)."""
+        """Termina la carga masiva: índice único de rutas e índices secundarios (idempotente).
+
+        Si una ruta llegó repetida se conserva su última versión, igual que
+        hacía INSERT OR REPLACE fuera del modo masivo.
+        """
         if not self._bulk:
             return
         with self._writer() as conn:
+            try:
+                conn.execute(_PATH_INDEX_SQL)
+            except sqlite3.IntegrityError:
+                conn.execute(
+                    "DELETE FROM files WHERE rowid NOT IN (SELECT MAX(rowid) FROM files GROUP BY path)"
+                )
+                conn.execute(_PATH_INDEX_SQL)
             conn.executescript(_INDEX_SQL)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.commit()

@@ -31,9 +31,10 @@ Rectangle {
         Text {
             Layout.maximumWidth: status.width * 0.4
             elide: Text.ElideMiddle
-            color: status.th.muted
+            color: Scan.info.busy !== "" ? status.th.accentText : status.th.muted
             font.pixelSize: 12
-            text: Scan.info.scanning ? Scan.info.current
+            text: Scan.info.busy !== "" ? Scan.info.busy
+                : Scan.info.scanning ? Scan.info.current
                 : status.unit > 0 ? "Cada punto es " + L.unitText(status.unit) : ""
         }
     }

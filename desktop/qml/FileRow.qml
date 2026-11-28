@@ -17,6 +17,7 @@ Rectangle {
     property bool current: ListView.isCurrentItem
     signal activated()
     signal opened()
+    signal menuRequested(real mx, real my)
 
     readonly property var th: Theme.t
     readonly property color catColor: th.cats[category] || th.muted
@@ -35,9 +36,12 @@ Rectangle {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
-        acceptedButtons: Qt.LeftButton
-        onClicked: row.activated()
-        onDoubleClicked: row.opened()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: (m) => {
+            row.activated();
+            if (m.button === Qt.RightButton) row.menuRequested(m.x, m.y);
+        }
+        onDoubleClicked: (m) => { if (m.button === Qt.LeftButton) row.opened(); }
     }
 
     RowLayout {

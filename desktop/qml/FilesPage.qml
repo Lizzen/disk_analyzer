@@ -9,7 +9,10 @@ Item {
     property var driveInfo: null
     property string hoverKey: ""
     signal requestTrash(var paths, real bytes)
+    signal requestDelete(var paths, real bytes)
     signal requestScan()
+    signal askAi(var item)
+    signal notify(string message)
 
     readonly property var th: Theme.t
     readonly property var info: Scan.info
@@ -42,6 +45,70 @@ Item {
         if (Files.markedCount > 0) page.requestTrash(Files.markedPaths(), Files.markedBytes);
         else if (list.currentIndex >= 0 && list.count > 0)
             page.requestTrash([Files.pathAt(list.currentIndex)], Files.sizeAt(list.currentIndex));
+    }
+    function deleteCurrentOrMarked() {
+        if (Files.markedCount > 0) page.requestDelete(Files.markedPaths(), Files.markedBytes);
+        else if (list.currentIndex >= 0 && list.count > 0)
+            page.requestDelete([Files.pathAt(list.currentIndex)], Files.sizeAt(list.currentIndex));
+    }
+
+    // ── menú contextual ──
+    // Si el archivo pulsado está marcado, papelera y borrado actúan sobre todos los marcados.
+    property var menuItem: null
+    property string menuShotPath: ""      // solo desarrollo: captura del menú abierto
+    onMenuShotPathChanged: if (menuShotPath) fileMenu.contentItem.grabToImage(r => r.saveToFile(menuShotPath))
+    readonly property bool menuOnMarks: menuItem !== null && menuItem.marked && Files.markedCount > 1
+    function openMenu(row, px, py) {
+        if (!row) return;
+        menuItem = { path: row.path, name: row.name, dir: row.dir, category: row.category, when: row.when,
+                     size: Files.sizeAt(row.index), marked: row.marked };
+        var p = row.mapToItem(page, px, py);
+        fileMenu.popupAt(p.x, p.y);
+    }
+    function openMenuOnCurrent() {
+        var row = list.currentItem;
+        if (row) openMenu(row, 48, row.height - 6);
+    }
+    function parentOf(p) {
+        var i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+        return i > 0 ? p.substring(0, i) : p;
+    }
+    function menuTargets() {
+        return menuOnMarks ? { paths: Files.markedPaths(), bytes: Files.markedBytes }
+                           : { paths: [menuItem.path], bytes: menuItem.size };
+    }
+
+    PopupMenu {
+        id: fileMenu
+        header: page.menuOnMarks ? Files.markedCount + " archivos marcados" : (page.menuItem ? page.menuItem.name : "")
+        subheader: page.menuOnMarks ? Fmt.size(Files.markedBytes) + " en total"
+                 : page.menuItem ? Fmt.size(page.menuItem.size) + "  ·  " + page.menuItem.dir : ""
+        items: [
+            { id: "open", label: "Abrir ubicación", icon: L.ICON.open, hint: "Intro" },
+            { id: "ai", label: "Preguntar a la IA", icon: L.ICON.spark },
+            { id: "copy", label: "Copiar ruta", icon: L.ICON.copy },
+            { sep: true },
+            { id: "folder", label: "Ver archivos de esta carpeta", icon: L.ICON.folder,
+              enabled: page.menuItem !== null && Files.parentPath !== page.parentOf(page.menuItem.path) },
+            { id: "cat", label: page.menuItem ? "Filtrar por " + L.catName(page.menuItem.category) : "",
+              icon: L.ICON.filter, enabled: page.menuItem !== null && Files.category !== page.menuItem.category },
+            { sep: true },
+            { id: "trash", label: page.menuOnMarks ? "Mover " + Files.markedCount + " a la papelera" : "Mover a la papelera",
+              icon: L.ICON.trash, hint: "Supr", enabled: !page.info.scanning },
+            { id: "delete", label: page.menuOnMarks ? "Eliminar " + Files.markedCount + " para siempre" : "Eliminar permanentemente",
+              icon: L.ICON.erase, hint: "Mayús+Supr", danger: true, enabled: !page.info.scanning }
+        ]
+        onTriggered: (id) => {
+            var it = page.menuItem, t = page.menuTargets();
+            if (id === "open") Scan.openInExplorer(it.path);
+            else if (id === "ai") page.askAi(it);
+            else if (id === "copy") { AppInfo.copyText(it.path); page.notify("Ruta copiada"); }
+            else if (id === "folder") Files.setParentPath(page.parentOf(it.path));
+            else if (id === "cat") Files.setCategory(it.category);
+            else if (id === "trash") page.requestTrash(t.paths, t.bytes);
+            else if (id === "delete") page.requestDelete(t.paths, t.bytes);
+        }
+        onClosed: if (page.visible) list.forceActiveFocus()
     }
 
     ColumnLayout {
@@ -301,7 +368,8 @@ Item {
             spacing: 10
 
             Text {
-                text: Files.category !== "" ? L.catName(Files.category)
+                text: Files.parentPath !== "" ? "Archivos en " + (Files.parentPath.split("\\").pop() || Files.parentPath)
+                    : Files.category !== "" ? L.catName(Files.category)
                     : Files.oldOnly ? "Sin abrir en 6 meses" : "Archivos más grandes"
                 color: page.th.text
                 font.pixelSize: 15
@@ -315,7 +383,8 @@ Item {
                 Layout.alignment: Qt.AlignBaseline
             }
             Repeater {
-                model: (Files.category !== "" ? [{ id: "cat", label: L.catName(Files.category) }] : [])
+                model: (Files.parentPath !== "" ? [{ id: "dir", label: Fmt.shortPath(Files.parentPath) }] : [])
+                       .concat(Files.category !== "" ? [{ id: "cat", label: L.catName(Files.category) }] : [])
                        .concat(Files.oldOnly ? [{ id: "old", label: "Sin abrir en 6 meses" }] : [])
                 delegate: Rectangle {
                     id: chip
@@ -334,7 +403,8 @@ Item {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: chip.modelData.id === "cat" ? Files.setCategory("") : Files.setOldOnly(false)
+                        onClicked: chip.modelData.id === "cat" ? Files.setCategory("")
+                                 : chip.modelData.id === "dir" ? Files.setParentPath("") : Files.setOldOnly(false)
                     }
                 }
             }
@@ -431,12 +501,22 @@ Item {
                     contentItem: Rectangle { implicitWidth: 6; radius: 3; color: page.th.line2 }
                 }
                 delegate: FileRow {
+                    id: fileRow
                     onActivated: { list.currentIndex = index; list.forceActiveFocus(); }
                     onOpened: Scan.openInExplorer(path)
+                    onMenuRequested: (mx, my) => page.openMenu(fileRow, mx, my)
                 }
                 Keys.onSpacePressed: Files.toggleMark(currentIndex)
                 Keys.onReturnPressed: Scan.openInExplorer(Files.pathAt(currentIndex))
-                Keys.onDeletePressed: page.trashCurrentOrMarked()
+                Keys.onDeletePressed: (e) => (e.modifiers & Qt.ShiftModifier) ? page.deleteCurrentOrMarked()
+                                                                              : page.trashCurrentOrMarked()
+                // tecla Menú o Mayús+F10: menú contextual del archivo actual
+                Keys.onPressed: (e) => {
+                    if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
+                        page.openMenuOnCurrent();
+                        e.accepted = true;
+                    }
+                }
                 Keys.onEscapePressed: Files.clearMarks()
             }
 

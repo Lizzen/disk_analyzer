@@ -6,8 +6,10 @@ Fallback a ctypes si pywin32 no está disponible.
 
 import os
 import shutil
+import stat
 import ctypes
 import subprocess
+import sys
 from typing import Tuple
 
 
@@ -141,6 +143,12 @@ def _is_protected(path: str) -> bool:
     return False
 
 
+def _clear_readonly(func, path, _exc_info) -> None:
+    """Quita el atributo de solo lectura y reintenta (onerror de rmtree)."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
 def delete_permanently(path: str, trusted: bool = False) -> Tuple[bool, str]:
     """
     Borra 'path' de forma permanente (sin posibilidad de recuperación).
@@ -163,9 +171,14 @@ def delete_permanently(path: str, trusted: bool = False) -> Tuple[bool, str]:
 
     try:
         if os.path.isfile(path) or os.path.islink(path):
-            os.remove(path)
+            try:
+                os.remove(path)
+            except PermissionError:
+                _clear_readonly(os.remove, path, None)   # archivo de solo lectura
         elif os.path.isdir(path):
-            shutil.rmtree(path)
+            # Python 3.12+ usa onexc; onerror está obsoleto
+            hook = "onexc" if sys.version_info >= (3, 12) else "onerror"
+            shutil.rmtree(path, **{hook: _clear_readonly})
         return True, ""
     except PermissionError as exc:
         return False, f"Permiso denegado: {exc}"

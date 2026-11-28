@@ -13,6 +13,8 @@ def _base_dir() -> Path:
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 
 
+SYSTEM_PREFETCH_MS = 3000   # precarga de la sección Sistema tras arrancar
+
 _QT_QUICK_DLLS = (
     "Qt6QmlMeta", "Qt6QmlModels", "Qt6QmlWorkerScript", "Qt6Quick", "Qt6QuickLayouts",
     "Qt6QuickShapes", "Qt6QuickEffects", "Qt6QuickTemplates2", "Qt6QuickControls2",
@@ -61,15 +63,17 @@ def main() -> int:
     # El logger "dka" (utils/logger.py) ya escribe en logs/; no repetirlo en consola.
     logging.getLogger("dka").propagate = False
 
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtGui import QFont, QGuiApplication, QIcon
     from PySide6.QtQml import QQmlApplicationEngine
 
     _preload_qt_dlls()
 
-    from desktop.bridge import Formatter, Settings, ThemeController
+    from desktop.bridge import AppInfo, Formatter, Settings, ThemeController
+    from desktop.chat_controller import ChatController
     from desktop.file_model import FileListModel
     from desktop.scan_controller import ScanController
+    from desktop.system_controller import SystemController
 
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Disk Analyzer")
@@ -85,6 +89,8 @@ def main() -> int:
     theme = ThemeController(qsettings)
     scan = ScanController()
     files = FileListModel(scan)
+    system = SystemController()
+    chat = ChatController(scan, qsettings)
     formatter = Formatter()
     settings = Settings(qsettings)
 
@@ -95,27 +101,41 @@ def main() -> int:
     ctx.setContextProperty("Files", files)
     ctx.setContextProperty("Fmt", formatter)
     ctx.setContextProperty("Prefs", settings)
+    ctx.setContextProperty("System", system)
+    ctx.setContextProperty("Chat", chat)
+    app_info = AppInfo()
+    ctx.setContextProperty("AppInfo", app_info)
     engine.load(str(base / "desktop" / "qml" / "Main.qml"))
     if not engine.rootObjects():
         return 1
 
-    _dev_hooks(engine, scan, theme, app)
+    _dev_hooks(engine, scan, theme, app, chat)
+    # Equipo y discos se leen con PowerShell (~2 s): se precargan poco después de
+    # arrancar para que la sección Sistema se abra ya rellena.
+    QTimer.singleShot(SYSTEM_PREFETCH_MS, system.prefetch)
 
     code = app.exec()
     scan.shutdown()
+    system.shutdown()
+    chat.shutdown()
     # El motor QML se destruye antes que los objetos que usa (evita errores al cerrar)
     del engine
     return code
 
 
-def _dev_hooks(engine, scan, theme, app) -> None:
+def _dev_hooks(engine, scan, theme, app, chat) -> None:
     """Ganchos de desarrollo por variables de entorno (capturas automáticas).
 
     DKA_AUTOSCAN=C:\\        analiza esa ruta al arrancar
     DKA_THEME=negro          usa ese tema sin guardarlo
     DKA_PAGE=5               abre esa sección
     DKA_COLLAPSE=rail,side   pliega esos paneles sin guardarlo
+    DKA_FAKE_CHAT=pregunta   abre el chat y pregunta con un proveedor falso (sin red)
+    DKA_FAKE_CHAT_EDIT=1     además pone esa pregunta en modo edición
+    DKA_FILE_MENU=<ms>       abre el menú contextual del archivo actual tras <ms>
+                             (con DKA_SCREENSHOT guarda también <out>_menu.png)
     DKA_SCREENSHOT=out.png   guarda una captura y cierra
+    DKA_SCREENSHOT_PAGES=0,1 una captura por sección (out_0.png, out_1.png)
     DKA_SCREENSHOT_AFTER=done|<ms>  cuándo capturar (por defecto 2500 ms)
     """
     from PySide6.QtCore import QTimer
@@ -127,8 +147,46 @@ def _dev_hooks(engine, scan, theme, app) -> None:
         theme.changed.emit()
     for part in filter(None, env.get("DKA_COLLAPSE", "").split(",")):
         root.setProperty(f"{part}Collapsed", True)  # rail, side (sin guardar)
+    for part in filter(None, env.get("DKA_EXPAND", "").split(",")):
+        root.setProperty(f"{part}Collapsed", False)
     if env.get("DKA_PAGE"):
         root.setProperty("page", int(env["DKA_PAGE"]))
+    if env.get("DKA_FAKE_CHAT"):
+        from desktop import chat_controller
+        from desktop.fake_provider import FakeProvider
+
+        chat_controller.create_provider = lambda pid: FakeProvider(delay=0.01)
+        QTimer.singleShot(600, root.openChat)
+        QTimer.singleShot(900, lambda: chat.send(env["DKA_FAKE_CHAT"]))
+        if env.get("DKA_FAKE_CHAT_EDIT"):
+            # pone en edición la primera pregunta (para revisar el editor en capturas)
+            from PySide6.QtCore import QObject
+            QTimer.singleShot(2500, lambda: root.findChild(QObject, "chatPanel").setProperty("editIndex", 0))
+    if env.get("DKA_TEST_CLEAN"):
+        # Prueba de la limpieza de punta a punta con una carpeta temporal falsa
+        from PySide6.QtCore import QMetaObject, QObject
+
+        from desktop import scan_controller as sc
+
+        fake = env["DKA_TEST_CLEAN"]
+        sc.get_temp_roots = lambda: [("Prueba", fake)]
+
+        def run_clean():
+            root.confirmCleanTemp([fake], 1.0)
+            confirm = root.findChild(QObject, "confirm")
+            QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(confirm, "go"))
+        QTimer.singleShot(800, run_clean)
+    if env.get("DKA_FILE_MENU"):
+        from PySide6.QtCore import QMetaObject, QObject
+
+        files_page = root.findChild(QObject, "filesPage")
+        QTimer.singleShot(int(env["DKA_FILE_MENU"]),
+                          lambda: QMetaObject.invokeMethod(files_page, "openMenuOnCurrent"))
+        if env.get("DKA_SCREENSHOT"):
+            # los menús van en la capa Overlay, que la captura normal no incluye
+            menu_png = env["DKA_SCREENSHOT"].replace(".png", "_menu.png")
+            QTimer.singleShot(int(env["DKA_FILE_MENU"]) + 400,
+                              lambda: files_page.setProperty("menuShotPath", menu_png))
     if env.get("DKA_AUTOSCAN"):
         QTimer.singleShot(300, lambda: root.scanDrive(env["DKA_AUTOSCAN"]))
 
@@ -136,9 +194,23 @@ def _dev_hooks(engine, scan, theme, app) -> None:
     if not out:
         return
 
+    # DKA_SCREENSHOT_PAGES=0,1,2 -> una captura por sección (out_<n>.png)
+    pages = [int(x) for x in env.get("DKA_SCREENSHOT_PAGES", "").split(",") if x.strip()]
+    queue = [(pg, out.replace(".png", f"_{pg}.png")) for pg in pages] or [(None, out)]
+
+    def next_shot():
+        if not queue:
+            app.quit()
+            return
+        pg, path = queue.pop(0)
+        if pg is not None:
+            root.setProperty("page", pg)
+        QTimer.singleShot(1500 if pg == 5 else 700, lambda: root.setProperty("shotPath", path))
+
+    root.shotSaved.connect(next_shot)
+
     def shoot():
-        # Main.qml renderiza la escena (no la pantalla) y cierra la aplicación
-        root.setProperty("shotPath", out)
+        next_shot()
 
     after = env.get("DKA_SCREENSHOT_AFTER", "2500")
     if after == "done":

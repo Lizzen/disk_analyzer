@@ -2,18 +2,24 @@
 # Ejecutable de la interfaz nativa (PySide6 + QML).
 # Genera dist/DiskAnalyzer-Desktop/DiskAnalyzer.exe (carpeta: arranque rápido).
 
+from PyInstaller.utils.hooks import collect_submodules
+
 a = Analysis(
     ["run_desktop.py"],
     pathex=[],
     binaries=[],
     datas=[
         ("desktop/qml", "desktop/qml"),
+        ("assets/icon", "assets/icon"),
         ("icon.ico", "."),
     ],
     hiddenimports=[
         "PySide6.QtQuick",
         "PySide6.QtQuickControls2",
         "PySide6.QtSvg",
+        # Proveedores del chat (se importan bajo demanda) y almacén de claves
+        *collect_submodules("chatbot.providers"),
+        *collect_submodules("keyring.backends"),
     ],
     hookspath=[],
     hooksconfig={},

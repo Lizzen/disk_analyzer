@@ -45,6 +45,7 @@ class FileListModel(QAbstractListModel):
         self._category = ""
         self._sort = "size"
         self._old_only = False
+        self._parent = ""
         controller.filesInvalidated.connect(self.refresh)
         controller.pathsRemoved.connect(self._forget_marks)
 
@@ -110,6 +111,10 @@ class FileListModel(QAbstractListModel):
     def query(self):
         return self._query
 
+    @Property(str, notify=filterChanged)
+    def parentPath(self):
+        return self._parent
+
     # ── filtros ──────────────────────────────────────────────────────────
 
     @Slot(str)
@@ -128,6 +133,13 @@ class FileListModel(QAbstractListModel):
     def setSort(self, sort: str) -> None:
         if sort in _SORTS and sort != self._sort:
             self._sort = sort
+            self._filters_changed()
+
+    @Slot(str)
+    def setParentPath(self, path: str) -> None:
+        """Limita la lista a una carpeta (y sus subcarpetas); "" = todo el disco."""
+        if path != self._parent:
+            self._parent = path
             self._filters_changed()
 
     @Slot(bool)
@@ -205,7 +217,7 @@ class FileListModel(QAbstractListModel):
         sort, order = _SORTS[self._sort]
         params = dict(
             offset=offset, limit=limit, query=self._query.strip(), category=self._category,
-            sort=sort, order=order,
+            parent=self._parent, sort=sort, order=order,
         )
         if self._old_only:
             params["accessed_before"] = int(time.time() - 180 * 86400)

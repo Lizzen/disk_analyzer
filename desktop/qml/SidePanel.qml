@@ -13,8 +13,8 @@ Rectangle {
     readonly property var info: Scan.info
     property real dismissedAt: -1
     readonly property real temp: Math.max(0, info.tempBytes)
-    readonly property real recoverable: info.cacheBytes + temp + info.dupBytes
-    readonly property real maxItem: Math.max(1, info.cacheBytes, temp, info.dupBytes)
+    readonly property real recoverable: info.regenBytes + temp + info.dupBytes
+    readonly property real maxItem: Math.max(1, info.regenBytes, temp, info.dupBytes)
 
     color: th.side
     Rectangle { width: 1; height: parent.height; color: side.th.line }
@@ -95,7 +95,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 11
             visible: side.info.hasResult
-            Recover { label: "Dependencias y cachés de proyectos"; bytes: side.info.cacheBytes; barColor: side.th.cats["Desarrollo (compilados)"] }
+            Recover { label: "Dependencias de proyectos"; bytes: side.info.regenBytes; barColor: side.th.cats["Desarrollo (compilados)"] }
             Recover { label: "Temporales y caché de navegadores"; bytes: side.temp; pending: side.info.tempBytes < 0; barColor: side.th.cats["Temporales/Cache"] }
             Recover { label: "Posibles duplicados"; bytes: side.info.dupBytes; barColor: side.th.cats["Otros"] }
         }

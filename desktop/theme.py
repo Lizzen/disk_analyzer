@@ -110,6 +110,7 @@ def build_theme(
     cats: dict[str, str] | None = None,
     danger: str | None = None,
     warn: str | None = None,
+    gradient: bool = False,
 ) -> dict:
     """Deriva todos los tokens del nuevo diseño a partir de los colores base.
 
@@ -119,10 +120,26 @@ def build_theme(
     """
     light = luminance(bg) > 0.4
     side = side or mix(bg, rail, 0.5)
-    chrome = [bg, rail, side]
+    backdrop = {}
+    # Un pequeño margen compensa el redondeo entre paradas del degradado.
+    margin = 0.05 if gradient else 0.0
+    if gradient:
+        shades = {
+            "plum": mix(bg, "#34263F", 0.14 if light else 0.65),
+            "fuchsia": mix(bg, "#FF4D91", 0.48 if light else 0.52),
+            "lavender": mix(bg, "#B29AE8", 0.40 if light else 0.36),
+            "pearl": mix(bg, "#FFF0F5", 0.74 if light else 0.20),
+            "ice": mix(bg, "#B9E7F5", 0.42 if light else 0.21),
+        }
+        backdrop = {name: ensure_contrast(shade, text, 7.0 + margin, bg) for name, shade in shades.items()}
+    content_backgrounds = [bg, *backdrop.values()]
+    chrome = [*content_backgrounds, rail, side]
+    free = mix(bg, text, 0.22)
+    if gradient:
+        free = ensure_contrast(free, content_backgrounds, 3.0 + margin, text)
 
     cats = dict(cats or (CATS_LIGHT if light else CATS_DARK))
-    cats = {k: ensure_contrast(v, bg, 3.0, text) for k, v in cats.items()}
+    cats = {k: ensure_contrast(v, content_backgrounds, 3.0 + margin, text) for k, v in cats.items()}
 
     # El relleno del botón principal se ajusta lo justo para que su texto sea legible
     on_accent = _best_on(accent)
@@ -130,7 +147,7 @@ def build_theme(
     accent_fill = ensure_contrast(accent, on_accent, 4.5, away)
 
     danger = danger or ("#d92d48" if light else "#ff5d6c")
-    warn = ensure_contrast(warn or ("#c26a00" if light else "#ff9f43"), chrome, 4.5, text)
+    warn = ensure_contrast(warn or ("#c26a00" if light else "#ff9f43"), chrome, 4.5 + margin, text)
 
     tags = {}
     for k, c in cats.items():
@@ -143,6 +160,7 @@ def build_theme(
         "light": light,
         # superficies
         "bg": bg,
+        **({"backdrop": backdrop} if backdrop else {}),
         "rail": rail,
         "side": side,
         "surface": mix(bg, text, 0.035),   # tarjetas
@@ -150,15 +168,15 @@ def build_theme(
         "line": mix(bg, text, 0.10),       # separadores
         "line2": mix(bg, text, 0.17),      # bordes de controles
         "track": mix(bg, text, 0.07),      # pista de barras de tamaño
-        "free": mix(bg, text, 0.22),       # anillo de punto libre en el mapa
+        "free": free,                       # anillo de punto libre en el mapa
         # texto
         "text": text,
-        "muted": ensure_contrast(mix(text, bg, 0.40), chrome, 4.5, text),
-        "dim": ensure_contrast(mix(text, bg, 0.58), chrome, 3.0, text),
+        "muted": ensure_contrast(mix(text, bg, 0.40), chrome, 4.5 + margin, text),
+        "dim": ensure_contrast(mix(text, bg, 0.58), chrome, 3.0 + margin, text),
         # acento y estados
         "accent": accent_fill,
         "onAccent": on_accent,
-        "accentText": ensure_contrast(accent, chrome, 4.5, text),
+        "accentText": ensure_contrast(accent, chrome, 4.5 + margin, text),
         "sel": mix(bg, accent, 0.07),      # fila marcada
         "cur": mix(bg, accent, 0.12),      # fila con el cursor
         "curRing": mix(bg, accent, 0.40),
@@ -182,6 +200,10 @@ _THEMES = [
                 text="#e9ebf1", accent="#5aa9ff"),
     build_theme("negro", "Negro", bg="#050505", rail="#000000", side="#080808",
                 text="#f2f2f2", accent="#f2f2f2", cats=CATS_BLACK, warn="#f97316"),
+    build_theme("perlado-oscuro", "Perlado oscuro", bg="#211828", rail="#34263f", side="#2b2035",
+                text="#fff0f5", accent="#ff4d91", gradient=True),
+    build_theme("perlado-claro", "Perlado claro", bg="#fff0f5", rail="#eee4f8", side="#fcf1f8",
+                text="#34263f", accent="#ff4d91", gradient=True),
     # Adaptados
     build_theme("dark-void", "Dark Void", bg="#0f0f17", rail="#0a0a0f",
                 text="#f0f0ff", accent="#6366f1"),
