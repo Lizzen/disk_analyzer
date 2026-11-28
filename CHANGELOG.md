@@ -14,7 +14,7 @@ Version 2.0.0 replaces the web interface (React + FastAPI inside pywebview) with
 
 ### Added
 
-- **Native desktop app.** Start it with `python run_desktop.py` or the packaged `DiskAnalyzer.exe`. It asks for administrator rights at launch so it can read every folder.
+- **Native desktop app.** Start it with `python run_desktop.py` or the packaged `DiskAnalyzer.exe`. It asks for administrator rights at launch so it can read every folder. Releases ship it as a single `DiskAnalyzer.exe` of about 58 MB.
 - **New main screen.**
   - Large used-space figure for the drive.
   - Dot map of the drive: each dot is a fixed amount of space, coloured by file type. It can be collapsed into a single bar.
@@ -88,7 +88,7 @@ La versión 2.0.0 sustituye la interfaz web (React + FastAPI dentro de pywebview
 
 ### Añadido
 
-- **Aplicación de escritorio nativa.** Se abre con `python run_desktop.py` o con el ejecutable `DiskAnalyzer.exe`. Pide permisos de administrador al arrancar para poder leer todas las carpetas.
+- **Aplicación de escritorio nativa.** Se abre con `python run_desktop.py` o con el ejecutable `DiskAnalyzer.exe`. Pide permisos de administrador al arrancar para poder leer todas las carpetas. En Releases se publica como un único `DiskAnalyzer.exe` de unos 58 MB.
 - **Nueva pantalla principal.**
   - Cifra grande del espacio ocupado.
   - Mapa de puntos de la unidad: cada punto es una cantidad fija de espacio, coloreada por tipo de archivo. Se puede plegar a una sola barra.

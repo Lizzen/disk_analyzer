@@ -155,9 +155,16 @@ python run_desktop.py
 ### Building the executable
 
 ```bash
+# Single file for GitHub Releases (about 58 MB)
+pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath distelease
+# Output: distelease\DiskAnalyzer.exe
+
+# Folder version for development (starts faster, nothing to unpack)
 pyinstaller disk_analyzer_desktop.spec --noconfirm
-# Output: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe (distribute the whole folder)
+# Output: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe
 ```
+
+Both builds drop Qt styles, modules and packages the app does not use (`scripts/pyinstaller_trim.py`).
 
 To regenerate the icon (`icon.ico` and PNGs) from `assets/icon/*.svg`, run `python scripts/build_icon.py`.
 
@@ -174,7 +181,8 @@ python -m pytest
 ```text
 disk_analyzer/
 ├── run_desktop.py              # Desktop launcher (asks for administrator rights)
-├── disk_analyzer_desktop.spec  # PyInstaller build (onedir)
+├── disk_analyzer_desktop.spec  # PyInstaller build (folder, for development)
+├── disk_analyzer_desktop_onefile.spec  # PyInstaller build (single .exe for Releases)
 ├── desktop/                    # Native interface (PySide6 + QML)
 │   ├── app.py                  # Window, engine and bridges to QML
 │   ├── scan_controller.py      # Scan, index, totals, deletion and cleanup
@@ -420,9 +428,16 @@ python run_desktop.py
 ### Compilar el ejecutable
 
 ```bash
+# Un solo archivo para GitHub Releases (unos 58 MB)
+pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath distelease
+# Resultado: distelease\DiskAnalyzer.exe
+
+# Versión en carpeta para desarrollo (arranca antes, no descomprime nada)
 pyinstaller disk_analyzer_desktop.spec --noconfirm
-# Resultado: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe (distribuye la carpeta entera)
+# Resultado: dist\DiskAnalyzer-Desktop\DiskAnalyzer.exe
 ```
+
+Las dos quitan los estilos de Qt, módulos y paquetes que la app no usa (`scripts/pyinstaller_trim.py`).
 
 Para regenerar el icono (`icon.ico` y PNG) desde `assets/icon/*.svg`, ejecuta `python scripts/build_icon.py`.
 
@@ -439,7 +454,8 @@ python -m pytest
 ```text
 disk_analyzer/
 ├── run_desktop.py              # Lanzador de escritorio (pide permisos de administrador)
-├── disk_analyzer_desktop.spec  # Compilación PyInstaller (carpeta)
+├── disk_analyzer_desktop.spec  # Compilación PyInstaller (carpeta, para desarrollo)
+├── disk_analyzer_desktop_onefile.spec  # Compilación PyInstaller (un solo .exe para Releases)
 ├── desktop/                    # Interfaz nativa (PySide6 + QML)
 │   ├── app.py                  # Ventana, motor y puentes con QML
 │   ├── scan_controller.py      # Análisis, índice, totales, borrado y limpieza

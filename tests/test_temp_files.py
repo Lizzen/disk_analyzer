@@ -69,3 +69,17 @@ def test_browser_of_labels():
     assert browser_of("Chrome Cache") == "Chrome"
     assert browser_of("Firefox Cache (abc123)") == "Firefox"
     assert browser_of("Windows Temp (%TEMP%)") == ""
+
+
+def test_clean_and_measure_skip_running_onefile_app(tmp_path, monkeypatch):
+    root = tmp_path / "Temp"
+    own = root / "_MEI12345"
+    _make(str(own / "desktop" / "qml" / "Main.qml"))
+    _make(str(root / "otro.tmp"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(own), raising=False)
+
+    assert measure_dir(str(root)) == (100, 1)            # no cuenta la app en ejecución
+    result = clean_dir_contents(str(root))
+    assert (own / "desktop" / "qml" / "Main.qml").exists()
+    assert not (root / "otro.tmp").exists()
+    assert result["failed"] == 0
