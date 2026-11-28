@@ -593,6 +593,41 @@ class TestMejoras:
         result = verify_duplicates_by_hash(candidates)
         assert result == {}
 
+
+    def test_scanner_indexes_files_in_selected_root(self, tmp_path):
+        (tmp_path / "root.txt").write_bytes(b"root")
+        messages = run_scan(str(tmp_path))
+        files = [
+            entry
+            for message in messages
+            if message["type"] == "file_batch"
+            for entry in message["entries"]
+        ]
+        done = next(message for message in messages if message["type"] == "done")
+
+        assert [entry["name"] for entry in files] == ["root.txt"]
+        assert done["files_scanned"] == 1
+        assert done["bytes_scanned"] == 4
+        assert done["scan_mode"] == "full"
+
+    def test_nested_folder_reports_recursive_size(self, tmp_path):
+        top = tmp_path / "top"
+        nested = top / "nested"
+        deeper = nested / "deeper"
+        deeper.mkdir(parents=True)
+        (nested / "one.bin").write_bytes(b"a" * 10)
+        (deeper / "two.bin").write_bytes(b"b" * 20)
+
+        messages = run_scan(str(tmp_path))
+        folder = next(
+            message
+            for message in messages
+            if message["type"] == "folder" and message["path"] == str(nested)
+        )
+
+        assert folder["size"] == 30
+        assert folder["file_count"] == 2
+
     def test_verify_hash_cancellation(self, tmp_path):
         """Si cancel_event está activo, la función retorna sin procesar."""
         content = b"x" * 200

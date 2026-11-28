@@ -1,24 +1,6 @@
 import { ChevronDown, ChevronUp, ChevronsUpDown } from "lucide-react";
 import React from "react";
 
-export const _fmtSizeCache = new Map();
-export function fmtSize(b) {
-  if (b == null || isNaN(b)) return "—";
-  const cached = _fmtSizeCache.get(b);
-  if (cached) return cached;
-  const u = ["B","KB","MB","GB","TB"];
-  let v = b, i = 0;
-  while (v >= 1024 && i < u.length-1) { v /= 1024; i++; }
-  const result = `${v.toFixed(i===0?0:1)} ${u[i]}`;
-  if (_fmtSizeCache.size > 5000) _fmtSizeCache.clear();
-  _fmtSizeCache.set(b, result);
-  return result;
-}
-
-export function fmtNum(n) {
-  return n == null ? "—" : Number(n).toLocaleString("es-ES");
-}
-
 // Barra de progreso relativa (0-100%)
 export function MiniBar({ pct, color, C }) {
   return (

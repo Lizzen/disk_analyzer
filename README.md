@@ -56,7 +56,7 @@ Or go to the [Releases page](https://github.com/Lizzen/disk_analyzer/releases/la
 - **Integrated Chatbot** — Streaming chat with full access to scan metadata.
 - **Mermaid Diagram Generation** — The AI can render interactive flowcharts, architecture maps, and folder structure diagrams directly in the chat.
 - **Multimodal Input** — Attach images (PNG/JPEG/WebP, max 5 MB) to chat messages.
-- **40+ Models** — Across Gemini (10), Groq (25+), Claude (11) with search and tag filters.
+- **Current models** — Gemini, Groq and Claude model lists (updated November 2026) with search, tag filters and an **API** button that lists the models available to your key. Retired model ids saved in older settings are migrated automatically.
 - **Built-in Docs** — Expandable guides in Settings covering how to use the app and configure API keys.
 
 ---
@@ -77,18 +77,22 @@ Right-click any file and select **Attach to chat** to give the AI specific conte
 
 | Provider | Models | Free Tier | Requires Key |
 |---|---|---|---|
-| **Google Gemini** | gemini-2.5-flash/pro, gemini-2.0-flash, gemini-1.5-pro/flash… | ✓ 1,500 req/day | Yes — [aistudio.google.com](https://aistudio.google.com/app/apikey) |
-| **Groq** | Llama 4 Scout, Llama 3.3 70B, Kimi K2, Qwen 3 32B, DeepSeek R1… | ✓ 14,400 req/day | Yes — [console.groq.com](https://console.groq.com/keys) |
-| **Claude (Anthropic)** | claude-haiku-4-5, claude-sonnet-4-5/4-6, claude-opus-4-6… | Trial credits | Yes — [console.anthropic.com](https://console.anthropic.com/account/keys) |
+| **Google Gemini** | gemini-3.5-flash-lite (default), gemini-3.6-flash, gemini-3.8-flash, gemini-4-hydrogen; paid: gemini-4-argon/carbon/neon… | ✓ Free tier | Yes — [aistudio.google.com](https://aistudio.google.com/app/apikey) |
+| **Groq** | openai/gpt-oss-120b (default), openai/gpt-oss-20b; preview: qwen/qwen3.8-27b, minimaxai/minimax-m2.7 | ✓ Free tier | Yes — [console.groq.com](https://console.groq.com/keys) |
+| **Claude (Anthropic)** | claude-haiku-5-5 (default), claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2… | Trial credits | Yes — [platform.claude.com](https://platform.claude.com/settings/keys) |
 | **Ollama (local)** | Auto-detected from your local installation | ✓ Unlimited | No — requires [Ollama](https://ollama.com) |
+| **LM Studio (local)** | Auto-detected from the local OpenAI-compatible server | ✓ Unlimited | No — requires [LM Studio](https://lmstudio.ai) |
+| **llama.cpp (local)** | Model loaded in `llama-server` ("Automatic") or one chosen from `/v1/models` | ✓ Unlimited | No — requires [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 
 ### Setup
 
 1. Open the **⚙ settings** panel in the chat header.
 2. Go to the **🔑 Keys** tab — enter your API key for the desired provider.
-3. Go to the **🤖 Models** tab — select a model from the list (search or filter by tag). For Ollama, press **↺ detect** to auto-fetch installed models.
+3. Go to the **🤖 Models** tab — select a model from the list (search or filter by tag). For Ollama, LM Studio or llama.cpp, press **↺ detect** to auto-fetch local models.
+   Ollama uses `http://127.0.0.1:11434`; LM Studio uses its OpenAI-compatible server at `http://127.0.0.1:1234/v1` by default. You can override them with `OLLAMA_HOST` and `LM_STUDIO_URL`.
+   llama.cpp uses `llama-server` at `http://127.0.0.1:9931` (its default port since October 2026; the app also tries the old `8080`). Change it in the Models tab or with `LLAMACPP_URL`; if the server runs with `--api-key`, set `LLAMACPP_API_KEY`.
 4. Press the **Test** button on each key card to send a real minimal call and verify the connection.
-5. Press **Save** — keys are stored in `%APPDATA%\DiskAnalyzer\api_keys.json`, outside the repository.
+5. Press **Save** — API keys are stored in Windows Credential Manager. Non-sensitive model settings are stored in `%APPDATA%\DiskAnalyzer\settings.json`.
 
 ---
 
@@ -110,7 +114,7 @@ cd disk_analyzer
 pip install -r requirements.txt
 
 # Build frontend (only needed once, or after frontend changes)
-cd frontend && npm install && npm run build && cd ..
+cd frontend && npm ci && npm run build && cd ..
 
 # Launch (double-click or run from terminal)
 .\run_admin.bat
@@ -148,7 +152,10 @@ disk_analyzer/
 │       ├── gemini.py       # Google Gemini
 │       ├── groq_p.py       # Groq
 │       ├── claude.py       # Anthropic Claude
-│       └── ollama.py       # Ollama local
+│       ├── ollama.py       # Ollama local
+│       ├── lmstudio.py     # LM Studio local
+│       ├── llamacpp.py     # llama.cpp (llama-server) local
+│       └── local_http.py   # HTTP y conversiones multimodales locales
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                         # Main component
@@ -202,6 +209,9 @@ flowchart TD
 | `GET` | `/api/providers/status` | Check availability of all providers |
 | `POST` | `/api/providers/test` | Send a real minimal call to a provider and return its response |
 | `GET` | `/api/ollama/models` | List locally installed Ollama models |
+| `GET` | `/api/lmstudio/models` | List models exposed by the local LM Studio server |
+| `GET` | `/api/llamacpp/models` | List chat models exposed by the local llama.cpp server |
+| `GET` | `/api/models/{gemini\|groq\|claude}` | List chat models available to the configured API key (static list as fallback) |
 | `POST` | `/api/export` | Export scan as CSV, JSON, or HTML |
 | `GET` | `/api/risks` | Post-scan risk analysis |
 | `GET` | `/api/temp-files` | Scan temp/cache directories |
@@ -292,7 +302,7 @@ O visita la [página de Releases](https://github.com/Lizzen/disk_analyzer/releas
 - **Chatbot Integrado** — Chat con streaming y acceso completo a los metadatos del escaneo.
 - **Generación de Diagramas Mermaid** — La IA puede renderizar flowcharts, mapas de arquitectura y diagramas de estructura directamente en el chat.
 - **Entrada Multimodal** — Adjunta imágenes (PNG/JPEG/WebP, máx. 5 MB) a los mensajes.
-- **Más de 40 Modelos** — Entre Gemini (10), Groq (25+), Claude (11) con búsqueda y filtros por etiqueta.
+- **Modelos actuales** — Listas de Gemini, Groq y Claude (actualizadas en noviembre de 2026) con búsqueda, filtros por etiqueta y un botón **API** que muestra los modelos disponibles para tu clave. Los ids retirados guardados en ajustes antiguos se migran automáticamente.
 - **Documentación Integrada** — Guías expandibles en Ajustes sobre cómo usar la app y configurar claves de API.
 
 ---
@@ -313,20 +323,36 @@ Haz clic derecho en cualquier archivo y selecciona **Adjuntar al chat** para dar
 
 | Proveedor | Modelos | Tier gratuito | Requiere key |
 |---|---|---|---|
-| **Google Gemini** | gemini-2.5-flash/pro, gemini-2.0-flash, gemini-1.5-pro/flash… | ✓ 1.500 req/día | Sí — [aistudio.google.com](https://aistudio.google.com/app/apikey) |
-| **Groq** | Llama 4 Scout, Llama 3.3 70B, Kimi K2, Qwen 3 32B, DeepSeek R1… | ✓ 14.400 req/día | Sí — [console.groq.com](https://console.groq.com/keys) |
-| **Claude (Anthropic)** | claude-haiku-4-5, claude-sonnet-4-5/4-6, claude-opus-4-6… | Créditos trial | Sí — [console.anthropic.com](https://console.anthropic.com/account/keys) |
+| **Google Gemini** | gemini-3.5-flash-lite (por defecto), gemini-3.6-flash, gemini-3.8-flash, gemini-4-hydrogen; de pago: gemini-4-argon/carbon/neon… | ✓ Tier gratuito | Sí — [aistudio.google.com](https://aistudio.google.com/app/apikey) |
+| **Groq** | openai/gpt-oss-120b (por defecto), openai/gpt-oss-20b; preview: qwen/qwen3.8-27b, minimaxai/minimax-m2.7 | ✓ Tier gratuito | Sí — [console.groq.com](https://console.groq.com/keys) |
+| **Claude (Anthropic)** | claude-haiku-5-5 (por defecto), claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2… | Créditos trial | Sí — [platform.claude.com](https://platform.claude.com/settings/keys) |
 | **Ollama (local)** | Detectado automáticamente | ✓ Sin límite | No — requiere [Ollama](https://ollama.com) |
+| **LM Studio (local)** | Detectado automáticamente desde el servidor local | ✓ Sin límite | No — requiere [LM Studio](https://lmstudio.ai) |
+| **llama.cpp (local)** | El modelo cargado en `llama-server` («Automático») o uno de `/v1/models` | ✓ Sin límite | No — requiere [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 
 ### Configurar la IA
 
 1. Abre el panel **⚙ configuración** en la cabecera del chat.
 2. Pestaña **🔑 Keys** — introduce tu API key del proveedor deseado.
-3. Pestaña **🤖 Modelos** — selecciona un modelo de la lista (busca o filtra por etiqueta). Para Ollama, pulsa **↺ detectar** para cargar los modelos instalados.
+3. Pestaña **🤖 Modelos** — selecciona un modelo de la lista (busca o filtra por etiqueta). Para Ollama, LM Studio o llama.cpp, pulsa **↺ detectar** para cargar los modelos locales.
+   Ollama usa `http://127.0.0.1:11434`; LM Studio usa por defecto su servidor compatible con OpenAI en `http://127.0.0.1:1234/v1`. Puedes cambiarlos con `OLLAMA_HOST` y `LM_STUDIO_URL`.
+   llama.cpp usa `llama-server` en `http://127.0.0.1:9931` (su puerto por defecto desde octubre de 2026; la app también prueba el antiguo `8080`). Cámbialo en la pestaña Modelos o con `LLAMACPP_URL`; si el servidor usa `--api-key`, define `LLAMACPP_API_KEY`.
 4. Pulsa el botón **Probar** en la tarjeta de cada key para hacer una llamada real mínima y verificar la conexión.
-5. Pulsa **Guardar** — se guarda en `%APPDATA%\DiskAnalyzer\api_keys.json`, fuera del repositorio.
+5. Pulsa **Guardar** — las claves se guardan en el Administrador de Credenciales de Windows. Los modelos y ajustes no sensibles se guardan en `%APPDATA%\DiskAnalyzer\settings.json`.
 
 ---
+
+### Validación manual de proveedores locales
+
+Con el servidor correspondiente activo o detenido:
+
+```powershell
+python scripts/validate_local_providers.py ollama --model qwen3.5:4b --expect up --send
+python scripts/validate_local_providers.py lmstudio --expect up --send
+python scripts/validate_local_providers.py ollama --expect down
+python scripts/validate_local_providers.py lmstudio --expect down
+python scripts/validate_local_providers.py llamacpp --expect up --send
+```
 
 ## Capturas de Pantalla
 
@@ -346,7 +372,7 @@ cd disk_analyzer
 pip install -r requirements.txt
 
 # Compilar frontend (solo una vez, o tras cambios en el frontend)
-cd frontend && npm install && npm run build && cd ..
+cd frontend && npm ci && npm run build && cd ..
 
 # Lanzar (doble clic o desde terminal)
 .\run_admin.bat
@@ -384,7 +410,10 @@ disk_analyzer/
 │       ├── gemini.py       # Google Gemini
 │       ├── groq_p.py       # Groq
 │       ├── claude.py       # Anthropic Claude
-│       └── ollama.py       # Ollama local
+│       ├── ollama.py       # Ollama local
+│       ├── lmstudio.py     # LM Studio local
+│       ├── llamacpp.py     # llama.cpp (llama-server) local
+│       └── local_http.py   # HTTP y conversiones multimodales locales
 ├── frontend/
 │   ├── src/
 │   │   ├── App.jsx                         # Componente principal
@@ -438,6 +467,9 @@ flowchart TD
 | `GET` | `/api/providers/status` | Comprueba disponibilidad de todos los proveedores |
 | `POST` | `/api/providers/test` | Hace una llamada real mínima a un proveedor y devuelve su respuesta |
 | `GET` | `/api/ollama/models` | Lista los modelos Ollama instalados localmente |
+| `GET` | `/api/lmstudio/models` | Lista los modelos expuestos por el servidor local de LM Studio |
+| `GET` | `/api/llamacpp/models` | Lista los modelos de chat expuestos por el servidor local de llama.cpp |
+| `GET` | `/api/models/{gemini\|groq\|claude}` | Lista los modelos de chat disponibles para la API key configurada (con la lista estática como respaldo) |
 | `POST` | `/api/export` | Exporta el escaneo como CSV, JSON o HTML |
 | `GET` | `/api/risks` | Análisis de riesgos post-escaneo |
 | `GET` | `/api/temp-files` | Escanea directorios temporales/caché |

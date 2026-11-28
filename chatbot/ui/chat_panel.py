@@ -36,13 +36,15 @@ ERROR_BG  = "#1c0a0a"
 ERROR_FG  = "#ef4444"
 SYSTEM_FG = "#52525b"   # zinc-600
 
-PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama"]
+PROVIDER_ORDER = ["gemini", "groq", "claude", "ollama", "lmstudio", "llamacpp"]
 
 PROVIDER_COLORS = {
     "gemini": "#4285f4",
     "groq":   "#f55036",
     "claude": "#d97706",
     "ollama": "#10b981",
+    "lmstudio": "#a78bfa",
+    "llamacpp": "#f97316",
 }
 
 QUICK_SUGGESTIONS = [
@@ -309,12 +311,16 @@ class ChatPanel(ttk.Frame):
         from chatbot.providers.claude  import ClaudeProvider
         from chatbot.providers.groq_p  import GroqProvider
         from chatbot.providers.ollama  import OllamaProvider
+        from chatbot.providers.lmstudio import LMStudioProvider
+        from chatbot.providers.llamacpp import LlamaCppProvider
 
         self._providers = {
             "gemini": GeminiProvider(),
             "claude": ClaudeProvider(),
             "groq":   GroqProvider(),
             "ollama": OllamaProvider(config.OLLAMA_MODEL),
+            "lmstudio": LMStudioProvider(config.LM_STUDIO_MODEL),
+            "llamacpp": LlamaCppProvider(config.LLAMACPP_MODEL),
         }
 
         labels = []

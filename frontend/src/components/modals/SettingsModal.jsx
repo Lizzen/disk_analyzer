@@ -5,16 +5,19 @@ import { THEMES, PROVIDERS, APP_VERSION, MODEL_INFO, KNOWN_MODELS } from '../../
 
 export const SettingsModal = ({
   showSettings, setShowSettings,
-  apiKeys, setApiKeys,
+  apiKeys, editConfig,
   showKeys, setShowKeys,
-  provider, setProvider,
+  provider,
   fetchOllamaModels, ollamaModels, ollamaLoading,
-  config, savingConfig, configMsg,
+  fetchLmStudioModels, lmStudioModels, lmStudioLoading,
+  fetchLlamaCppModels, llamaCppModels = [], llamaCppLoading = false,
+  fetchCloudModels, cloudModels = {}, cloudLoading = null,
+  config, configLoaded = true, reloadConfig, savingConfig, configMsg,
   testingProvider, testResults, saveConfig, testProvider,
   C, themeId, setTheme,
   settingsTab, setSettingsTab,
   modelSearch, setModelSearch,
-  modelInputs, setModelInputs,
+  modelInputs,
   temperature, setTemperature,
   maxTokens, setMaxTokens,
 }) => {
@@ -63,7 +66,7 @@ export const SettingsModal = ({
                               color:      settingsTab===id ? C.accentL : C.textSec,
                               borderLeft: `3px solid ${settingsTab===id ? C.accent : "transparent"}`,
                             }}>
-                      <NavIcon size={13} />
+                      {React.createElement(NavIcon, { size: 13 })}
                       {label}
                     </button>
                   ))}
@@ -140,7 +143,7 @@ export const SettingsModal = ({
                             <div className="relative">
                               <input type={showKeys[id] ? "text" : "password"}
                                      value={apiKeys[id]}
-                                     onChange={e => setApiKeys(p => ({...p, [id]: e.target.value}))}
+                                     onChange={e => editConfig(id, e.target.value)}
                                      placeholder={ph}
                                      className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono pr-8"
                                      style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }} />
@@ -167,7 +170,7 @@ export const SettingsModal = ({
                           );
                         })}
                         <p className="text-[10px] leading-relaxed px-1" style={{ color: C.textMuted }}>
-                          Las claves se almacenan en <span className="font-mono" style={{ color: C.textAccent }}>%APPDATA%\DiskAnalyzer\api_keys.json</span> y nunca se suben a ningún servidor.
+                          Las claves se almacenan en el <span style={{ color: C.textAccent }}>Administrador de Credenciales de Windows</span>. Los modelos se guardan en <span className="font-mono" style={{ color: C.textAccent }}>%APPDATA%\DiskAnalyzer\settings.json</span>.
                         </p>
                       </div>
                     );
@@ -226,7 +229,14 @@ export const SettingsModal = ({
                         {PROVS.map(({ id, label, prov, color, icon }) => {
                           const selected = modelInputs[id];
                           const selInfo  = MODEL_INFO[selected] || {};
-                          const filtered = filterModels(KNOWN_MODELS[prov] || []);
+                          // Lista conocida + modelos devueltos por la API + el guardado (si es otro)
+                          const allModels = [...new Set([
+                            ...(KNOWN_MODELS[prov] || []),
+                            ...(cloudModels[prov] || []),
+                            ...(selected ? [selected] : []),
+                          ])];
+                          const filtered = filterModels(allModels);
+                          const loadingApi = cloudLoading === prov;
                           return (
                             <div key={id} className="rounded-xl overflow-hidden glass-card" style={{ border:`1px solid ${C.border}` }}>
 
@@ -245,8 +255,17 @@ export const SettingsModal = ({
                                   </span>
                                 )}
                                 <span className="ml-auto text-[9px] shrink-0" style={{ color: C.textMuted }}>
-                                  {filtered.length}/{(KNOWN_MODELS[prov]||[]).length}
+                                  {filtered.length}/{allModels.length}
                                 </span>
+                                {fetchCloudModels && (
+                                  <button onClick={() => fetchCloudModels(prov)} disabled={cloudLoading !== null}
+                                          title="Consultar los modelos disponibles para tu API key"
+                                          className="flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-full shrink-0 transition-all hover:brightness-125 disabled:opacity-50"
+                                          style={{ background:`${color}20`, color, border:`1px solid ${color}40` }}>
+                                    <RefreshCw size={9} className={loadingApi ? "animate-spin" : ""}/>
+                                    {loadingApi ? "Consultando…" : "API"}
+                                  </button>
+                                )}
                               </div>
 
                               <div className="p-2 space-y-1 max-h-56 overflow-y-auto">
@@ -259,7 +278,7 @@ export const SettingsModal = ({
                                   const mi    = MODEL_INFO[m] || {};
                                   const isSel = selected === m;
                                   return (
-                                    <button key={m} onClick={() => setModelInputs(p => ({...p, [id]: m}))}
+                                    <button key={m} onClick={() => editConfig(id, m)}
                                             className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
                                             style={{
                                               background: isSel ? `${color}18` : "transparent",
@@ -278,7 +297,9 @@ export const SettingsModal = ({
                                             <span key={t} className="text-[8px] px-1 rounded glass-card" style={{ color: C.textMuted }}>{t}</span>
                                           ))}
                                         </div>
-                                        <p className="text-[9px] truncate" style={{ color: C.textMuted }}>{mi.desc}</p>
+                                        <p className="text-[9px] truncate" style={{ color: C.textMuted }}>
+                                          {mi.desc || ((cloudModels[prov] || []).includes(m) ? "Disponible para tu API key" : "Modelo personalizado")}
+                                        </p>
                                       </div>
                                       <div className="flex items-center gap-2 shrink-0">
                                         {mi.ctx && <span className="text-[9px] font-mono" style={{ color: C.textMuted }}>{mi.ctx}</span>}
@@ -320,7 +341,7 @@ export const SettingsModal = ({
                             {ollamaModels.length > 0 ? (
                               <div className="space-y-1">
                                 {ollamaModels.map(m => (
-                                  <button key={m} onClick={() => setModelInputs(p => ({...p, OLLAMA_MODEL: m}))}
+                                  <button key={m} onClick={() => editConfig("OLLAMA_MODEL", m)}
                                           className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
                                           style={{
                                             background: modelInputs.OLLAMA_MODEL===m ? `${C.green}18` : "transparent",
@@ -338,13 +359,160 @@ export const SettingsModal = ({
                             ) : (
                               <div className="p-2 space-y-2">
                                 <input type="text" value={modelInputs.OLLAMA_MODEL}
-                                       onChange={e => setModelInputs(p => ({...p, OLLAMA_MODEL: e.target.value}))}
+                                       onChange={e => editConfig("OLLAMA_MODEL", e.target.value)}
                                        placeholder={ollamaLoading ? "Detectando…" : "ej: llama3.2, mistral, phi3…"}
                                        className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono"
                                        style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }}/>
                                 {!ollamaLoading && (
                                   <p className="text-[10px]" style={{ color: C.textMuted }}>
                                     Ollama no detectado — instala desde <span style={{ color: C.accentL }}>ollama.com</span>
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* LM Studio */}
+                        <div className="rounded-xl overflow-hidden glass-card" style={{ border:`1px solid ${C.border}` }}>
+                          <div className="flex items-center gap-3 px-4 py-2.5 border-b glass-card" style={{ borderColor: C.border }}>
+                            <div className="w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-bold shrink-0"
+                                 style={{ background:`${C.purple}25`, color: C.purple }}>L</div>
+                            <span className="text-xs font-bold" style={{ color: C.textPri }}>LM Studio (local)</span>
+                            {modelInputs.LM_STUDIO_MODEL && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono truncate max-w-[120px]"
+                                    style={{ background:`${C.purple}20`, color: C.purple }}>
+                                ✓ {modelInputs.LM_STUDIO_MODEL}
+                              </span>
+                            )}
+                            <button onClick={fetchLmStudioModels} disabled={lmStudioLoading}
+                                    className="ml-auto flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-full transition-all hover:brightness-125 disabled:opacity-50"
+                                    style={{ background:`${C.purple}20`, color: C.purple, border:`1px solid ${C.purple}40` }}>
+                              <RefreshCw size={10} className={lmStudioLoading ? "animate-spin" : ""}/>
+                              {lmStudioLoading ? "Detectando…" : "Detectar"}
+                            </button>
+                          </div>
+                          <div className="p-2">
+                            {lmStudioModels.length > 0 ? (
+                              <div className="space-y-1">
+                                {/* "" = automático: el backend usa el modelo cargado en LM Studio */}
+                                <button onClick={() => editConfig("LM_STUDIO_MODEL", "")}
+                                        className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
+                                        style={{
+                                          background: !modelInputs.LM_STUDIO_MODEL ? `${C.purple}18` : "transparent",
+                                          border: `1px solid ${!modelInputs.LM_STUDIO_MODEL ? C.purple+"50" : "transparent"}`,
+                                        }}>
+                                  <div className="w-1.5 h-1.5 rounded-full shrink-0"
+                                       style={{ background: !modelInputs.LM_STUDIO_MODEL ? C.purple : C.border }}/>
+                                  <span className="text-[11px] flex-1 truncate"
+                                        style={{ color: !modelInputs.LM_STUDIO_MODEL ? C.purple : C.textPri }}>Automático (modelo cargado)</span>
+                                </button>
+                                {lmStudioModels.map(m => (
+                                  <button key={m} onClick={() => editConfig("LM_STUDIO_MODEL", m)}
+                                          className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
+                                          style={{
+                                            background: modelInputs.LM_STUDIO_MODEL===m ? `${C.purple}18` : "transparent",
+                                            border: `1px solid ${modelInputs.LM_STUDIO_MODEL===m ? C.purple+"50" : "transparent"}`,
+                                          }}>
+                                    <div className="w-1.5 h-1.5 rounded-full shrink-0"
+                                         style={{ background: modelInputs.LM_STUDIO_MODEL===m ? C.purple : C.border }}/>
+                                    <span className="text-[11px] font-mono flex-1 truncate"
+                                          style={{ color: modelInputs.LM_STUDIO_MODEL===m ? C.purple : C.textPri }}>{m}</span>
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded"
+                                          style={{ background:`${C.purple}15`, color: C.purple }}>local</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="p-2 space-y-2">
+                                <input type="text" value={modelInputs.LM_STUDIO_MODEL}
+                                       onChange={e => editConfig("LM_STUDIO_MODEL", e.target.value)}
+                                       placeholder={lmStudioLoading ? "Detectando…" : "ej: modelo cargado en LM Studio…"}
+                                       className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono"
+                                       style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }}/>
+                                {!lmStudioLoading && (
+                                  <p className="text-[10px]" style={{ color: C.textMuted }}>
+                                    Activa el servidor local de LM Studio (normalmente <span className="font-mono">127.0.0.1:1234</span>) y pulsa «Detectar».
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* llama.cpp (llama-server) */}
+                        <div className="rounded-xl overflow-hidden glass-card" style={{ border:`1px solid ${C.border}` }}>
+                          <div className="flex items-center gap-3 px-4 py-2.5 border-b glass-card" style={{ borderColor: C.border }}>
+                            <div className="w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-bold shrink-0"
+                                 style={{ background:`${C.amber}25`, color: C.amber }}>C</div>
+                            <span className="text-xs font-bold" style={{ color: C.textPri }}>llama.cpp (local)</span>
+                            {modelInputs.LLAMACPP_MODEL && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono truncate max-w-[120px]"
+                                    style={{ background:`${C.amber}20`, color: C.amber }}>
+                                ✓ {modelInputs.LLAMACPP_MODEL}
+                              </span>
+                            )}
+                            <button onClick={fetchLlamaCppModels} disabled={llamaCppLoading || !fetchLlamaCppModels}
+                                    className="ml-auto flex items-center gap-1.5 text-[10px] px-2.5 py-1 rounded-full transition-all hover:brightness-125 disabled:opacity-50"
+                                    style={{ background:`${C.amber}20`, color: C.amber, border:`1px solid ${C.amber}40` }}>
+                              <RefreshCw size={10} className={llamaCppLoading ? "animate-spin" : ""}/>
+                              {llamaCppLoading ? "Detectando…" : "Detectar"}
+                            </button>
+                          </div>
+                          <div className="p-2 space-y-2">
+                            <div className="px-2 pt-1">
+                              <label className="text-[10px] block mb-1" style={{ color: C.textMuted }}>
+                                URL del servidor (vacío = <span className="font-mono">http://127.0.0.1:9931</span>)
+                              </label>
+                              <input type="text" value={modelInputs.LLAMACPP_BASE_URL || ""}
+                                     onChange={e => editConfig("LLAMACPP_BASE_URL", e.target.value)}
+                                     placeholder="http://127.0.0.1:9931"
+                                     className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono"
+                                     style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }}/>
+                              <p className="text-[9px] mt-1" style={{ color: C.textMuted }}>
+                                Guarda los cambios antes de pulsar «Detectar» si modificas la URL.
+                              </p>
+                            </div>
+                            {llamaCppModels.length > 0 ? (
+                              <div className="space-y-1">
+                                {/* "" = automático: el backend usa el modelo que tenga cargado llama-server */}
+                                <button onClick={() => editConfig("LLAMACPP_MODEL", "")}
+                                        className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
+                                        style={{
+                                          background: !modelInputs.LLAMACPP_MODEL ? `${C.amber}18` : "transparent",
+                                          border: `1px solid ${!modelInputs.LLAMACPP_MODEL ? C.amber+"50" : "transparent"}`,
+                                        }}>
+                                  <div className="w-1.5 h-1.5 rounded-full shrink-0"
+                                       style={{ background: !modelInputs.LLAMACPP_MODEL ? C.amber : C.border }}/>
+                                  <span className="text-[11px] flex-1 truncate"
+                                        style={{ color: !modelInputs.LLAMACPP_MODEL ? C.amber : C.textPri }}>Automático (modelo cargado)</span>
+                                </button>
+                                {llamaCppModels.map(m => (
+                                  <button key={m} onClick={() => editConfig("LLAMACPP_MODEL", m)}
+                                          className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left transition-all hover:brightness-110"
+                                          style={{
+                                            background: modelInputs.LLAMACPP_MODEL===m ? `${C.amber}18` : "transparent",
+                                            border: `1px solid ${modelInputs.LLAMACPP_MODEL===m ? C.amber+"50" : "transparent"}`,
+                                          }}>
+                                    <div className="w-1.5 h-1.5 rounded-full shrink-0"
+                                         style={{ background: modelInputs.LLAMACPP_MODEL===m ? C.amber : C.border }}/>
+                                    <span className="text-[11px] font-mono flex-1 truncate"
+                                          style={{ color: modelInputs.LLAMACPP_MODEL===m ? C.amber : C.textPri }}>{m}</span>
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded"
+                                          style={{ background:`${C.amber}15`, color: C.amber }}>local</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="px-2 pb-1 space-y-2">
+                                <input type="text" value={modelInputs.LLAMACPP_MODEL || ""}
+                                       onChange={e => editConfig("LLAMACPP_MODEL", e.target.value)}
+                                       placeholder={llamaCppLoading ? "Detectando…" : "vacío = modelo cargado en llama-server"}
+                                       className="w-full px-3 py-1.5 text-[11px] rounded-lg outline-none font-mono"
+                                       style={{ background: C.bgInput, color: C.textPri, border:`1px solid ${C.borderFocus}` }}/>
+                                {!llamaCppLoading && (
+                                  <p className="text-[10px]" style={{ color: C.textMuted }}>
+                                    Arranca <span className="font-mono">llama-server -m modelo.gguf</span> (puerto <span className="font-mono">9931</span>; las versiones anteriores usaban <span className="font-mono">8080</span>) y pulsa «Detectar».
                                   </p>
                                 )}
                               </div>
@@ -366,7 +534,7 @@ export const SettingsModal = ({
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           {PROVIDERS.map(p => (
-                            <button key={p.id} onClick={() => setProvider(p.id)}
+                            <button key={p.id} onClick={() => editConfig("DEFAULT_PROVIDER", p.id)}
                                     className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all"
                                     style={{
                                       background: provider===p.id ? `${C.accent}25` : C.bgCard2,
@@ -403,6 +571,9 @@ export const SettingsModal = ({
                         <div className="flex justify-between mt-1 text-[9px]" style={{ color: C.textMuted }}>
                           <span>0.0 — Preciso</span><span>2.0 — Creativo</span>
                         </div>
+                        <p className="text-[9px] mt-1.5" style={{ color: C.textMuted }}>
+                          Claude y Gemini ignoran este valor: sus modelos actuales solo funcionan bien (o solo aceptan) la temperatura por defecto.
+                        </p>
                         {/* Quick presets */}
                         <div className="flex gap-1.5 mt-2">
                           {[["Preciso","0.2"],["Normal","0.7"],["Creativo","1.2"]].map(([l,v]) => (
@@ -504,9 +675,9 @@ export const SettingsModal = ({
                           },
                           {
                             heading: "Anthropic Claude",
-                            body: "Entra en console.anthropic.com → «API Keys» → «Create Key». La clave empieza por sk-ant-… Pégala en Ajustes › API Keys › Anthropic Claude.",
-                            link: "https://console.anthropic.com/settings/keys",
-                            linkLabel: "console.anthropic.com",
+                            body: "Entra en platform.claude.com → «API Keys» → «Create Key». La clave empieza por sk-ant-… Pégala en Ajustes › API Keys › Anthropic Claude.",
+                            link: "https://platform.claude.com/settings/keys",
+                            linkLabel: "platform.claude.com",
                           },
                           {
                             heading: "Groq",
@@ -521,8 +692,20 @@ export const SettingsModal = ({
                             linkLabel: "ollama.com/download",
                           },
                           {
+                            heading: "LM Studio (local, sin clave)",
+                            body: "Descarga LM Studio, carga un modelo y activa el servidor local OpenAI-compatible en el puerto 1234. En Ajustes › Modelos › LM Studio pulsa «Detectar» para elegir el modelo cargado.",
+                            link: "https://lmstudio.ai/",
+                            linkLabel: "lmstudio.ai",
+                          },
+                          {
+                            heading: "llama.cpp (local, sin clave)",
+                            body: "Instala llama.cpp y arranca «llama-server -m modelo.gguf». Por defecto escucha en http://127.0.0.1:9931 (las versiones anteriores a octubre de 2026 usaban el puerto 8080; la app prueba ambos). En Ajustes › Modelos › llama.cpp pulsa «Detectar»; «Automático» usa el modelo que tenga cargado el servidor. Si lo lanzaste con --api-key, define la variable LLAMACPP_API_KEY.",
+                            link: "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+                            linkLabel: "llama.cpp server",
+                          },
+                          {
                             heading: "¿Dónde se guardan las claves?",
-                            body: "Las claves se almacenan únicamente en tu equipo en %APPDATA%\\DiskAnalyzer\\api_keys.json y nunca se envían a ningún servidor externo.",
+                            body: "Las claves se almacenan en el Administrador de Credenciales de Windows. Los modelos y demás ajustes no sensibles se guardan en %APPDATA%\\DiskAnalyzer\\settings.json.",
                           },
                         ],
                       },
@@ -542,7 +725,7 @@ export const SettingsModal = ({
                               >
                                 <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
                                      style={{ background:`${color}25`, color }}>
-                                  <DocIcon size={14}/>
+                                  {React.createElement(DocIcon, { size: 14 })}
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <p className="text-xs font-semibold" style={{ color: C.textPri }}>{title}</p>
@@ -623,6 +806,23 @@ export const SettingsModal = ({
                   )}
 
                 </div>
+
+                {/* ── Aviso: la configuración guardada no se pudo cargar (keys/models/params) ── */}
+                {settingsTab !== "theme" && settingsTab !== "docs" && !configLoaded && (
+                  <div className="px-5 py-2 border-t shrink-0 flex items-center gap-3"
+                       style={{ borderColor: C.border, background: `${C.amber}12` }}>
+                    <p className="flex-1 text-[10px] leading-relaxed" style={{ color: C.amber }}>
+                      ⚠ La configuración guardada aún no está disponible. Se guardarán solo los campos que edites.
+                    </p>
+                    {reloadConfig && (
+                      <button onClick={reloadConfig}
+                              className="flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full shrink-0 transition-all hover:brightness-125"
+                              style={{ background:`${C.amber}20`, color: C.amber, border:`1px solid ${C.amber}40` }}>
+                        <RefreshCw size={10}/> Reintentar
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* ── Footer actions (only for keys/models/params) ── */}
                 {settingsTab !== "theme" && settingsTab !== "docs" && (

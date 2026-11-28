@@ -1,7 +1,19 @@
-import React, { useState, useEffect, memo, useMemo } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { X, Search, Clock, Play, Server, HardDrive, Cpu, MemoryStick, Activity, Network, GitCompare, Loader2, AlertCircle, Monitor, History, Thermometer, Zap, Disc, AlertTriangle, Timer, RotateCw, Battery, BookOpen, PenLine, CheckCircle2, HelpCircle } from "lucide-react";
-import { fmtSize, fmtNum } from "../../utils/helpers";
+import { fmtSize, fmtNum } from "../../utils/formatters";
 import { API } from "../../utils/constants";
+
+function UsageBar({ pct, color, height = "h-1.5", C }) {
+  return (
+    <div className={`w-full ${height} rounded-full overflow-hidden`} style={{ background: C.diskTrack }}>
+      <div
+        className="h-full rounded-full transition-all duration-300"
+        style={{ width: `${Math.min(pct ?? 0, 100)}%`, background: color }}
+      />
+    </div>
+  );
+}
+
 // ── FolderCompareModal ─────────────────────────────────────────────────────────
 
 const FolderCompareModal = React.memo(function FolderCompareModal({ folders, onClose, C }) {
@@ -194,12 +206,6 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
   const tc = (t) => t >= 75 ? C.red : t >= 55 ? C.amber : C.green;
   const hc = (h) => h?.toLowerCase() === "good" ? C.green : h?.toLowerCase() === "caution" ? C.amber : h?.toLowerCase() === "bad" ? C.red : C.textMuted;
 
-  const Bar = ({ pct, color, h = "h-1.5" }) => (
-    <div className={`w-full ${h} rounded-full overflow-hidden`} style={{ background: C.diskTrack }}>
-      <div className="h-full rounded-full transition-all duration-300" style={{ width: `${Math.min(pct??0,100)}%`, background: color }}/>
-    </div>
-  );
-
   const fmtUptime = (sec) => {
     if (!sec) return "—";
     const d=Math.floor(sec/86400), h=Math.floor((sec%86400)/3600), m=Math.floor((sec%3600)/60);
@@ -283,7 +289,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                         background:   active ? C.bgCard   : "transparent",
                         borderBottom: active ? `2px solid ${C.accentL}` : "2px solid transparent",
                       }}>
-                <Icon size={11}/>{label}
+                {React.createElement(Icon, { size: 11 })}{label}
               </button>
             );
           })}
@@ -369,7 +375,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                   <span className="text-[10px]" style={{ color:C.textMuted }}>Carga global</span>
                   <span className="text-[11px] font-mono font-bold" style={{ color:lc(cpu.load_pct) }}>{cpu.load_pct}%</span>
                 </div>
-                <Bar pct={cpu.load_pct} color={lc(cpu.load_pct)} h="h-2.5"/>
+                <UsageBar pct={cpu.load_pct} color={lc(cpu.load_pct)} height="h-2.5" C={C}/>
                 {cpu.temperature != null && (
                   <div className="flex items-center gap-2 mt-3">
                     <Thermometer size={12} style={{ color:tc(cpu.temperature) }}/>
@@ -408,7 +414,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                     {g.utilization_pct!=null && <span className="text-sm font-bold font-mono" style={{ color:lc(g.utilization_pct) }}>{g.utilization_pct}%</span>}
                   </div>
                   <p className="text-[11px] font-medium mb-2 truncate" style={{ color:C.textPri }}>{g.name}</p>
-                  {g.utilization_pct!=null && <Bar pct={g.utilization_pct} color={lc(g.utilization_pct)} h="h-2"/>}
+                  {g.utilization_pct!=null && <UsageBar pct={g.utilization_pct} color={lc(g.utilization_pct)} height="h-2" C={C}/>}
                   <div className="flex gap-4 mt-2 flex-wrap items-center">
                     {g.temperature!=null && (
                       <div className="flex items-center gap-1.5">
@@ -434,7 +440,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                   <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color:C.textMuted }}>Uso de RAM</span>
                   <span className="text-sm font-bold font-mono" style={{ color:lc(ram.pct) }}>{ram.pct}%</span>
                 </div>
-                <Bar pct={ram.pct} color={lc(ram.pct)} h="h-3"/>
+                <UsageBar pct={ram.pct} color={lc(ram.pct)} height="h-3" C={C}/>
                 <div className="flex justify-between mt-2 text-[10px]" style={{ color:C.textMuted }}>
                   <span>Usada: <span className="font-mono" style={{ color:C.textSec }}>{fmtSize(ram.used)}</span></span>
                   <span>Libre: <span className="font-mono" style={{ color:C.green }}>{fmtSize(ram.available)}</span></span>
@@ -469,7 +475,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                           <span className="text-[10px] truncate" style={{ color:C.textPri }}>{g.name}</span>
                           <span className="text-[10px] font-mono ml-2 shrink-0" style={{ color:C.textMuted }}>{g.vram_used_bytes?`${fmtSize(g.vram_used_bytes)} / `:""}{fmtSize(g.vram_bytes)}</span>
                         </div>
-                        {vp!=null && <Bar pct={vp} color={lc(vp)}/>}
+                        {vp!=null && <UsageBar pct={vp} color={lc(vp)} C={C}/>}
                       </div>
                     );
                   })}
@@ -538,7 +544,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                             <span className="text-[9px] font-semibold flex items-center gap-1" style={{ color:C.textMuted }}><HardDrive size={9}/> Espacio</span>
                             <span className="text-[10px] font-mono" style={{ color:C.textSec }}>{fmtSize(usage.used)} / {fmtSize(usage.total)} · {usage.pct}%</span>
                           </div>
-                          <Bar pct={usage.pct} color={usage.pct>90?C.red:usage.pct>75?C.amber:C.accent} h="h-2"/>
+                          <UsageBar pct={usage.pct} color={usage.pct>90?C.red:usage.pct>75?C.amber:C.accent} height="h-2" C={C}/>
                         </div>
                       )}
                       {metrics.length>0 && (
@@ -583,7 +589,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                     <div className="flex items-center gap-1.5"><Cpu size={11} style={{ color:C.accentL }}/><span className="text-[9px] font-bold uppercase tracking-wide" style={{ color:C.textMuted }}>CPU</span></div>
                     <span className="text-[11px] font-mono font-bold" style={{ color:lc(cpuLoad) }}>{cpuLoad}%</span>
                   </div>
-                  <Bar pct={cpuLoad} color={lc(cpuLoad)} h="h-1.5"/>
+                  <UsageBar pct={cpuLoad} color={lc(cpuLoad)} C={C}/>
                   <p className="text-[9px]" style={{ color:C.textSec }}>{cpu.cores}C / {cpu.threads}T · {cpu.current_mhz} MHz</p>
                   {cpu.temperature!=null && (
                     <div className="flex items-center gap-1"><Thermometer size={9} style={{ color:tc(cpu.temperature) }}/><span className="text-[9px] font-mono font-bold" style={{ color:tc(cpu.temperature) }}>{cpu.temperature}°C</span></div>
@@ -596,7 +602,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                     <div className="flex items-center gap-1.5"><MemoryStick size={11} style={{ color:C.accentL }}/><span className="text-[9px] font-bold uppercase tracking-wide" style={{ color:C.textMuted }}>RAM</span></div>
                     <span className="text-[11px] font-mono font-bold" style={{ color:lc(ram.pct) }}>{ram.pct}%</span>
                   </div>
-                  <Bar pct={ram.pct} color={lc(ram.pct)} h="h-1.5"/>
+                  <UsageBar pct={ram.pct} color={lc(ram.pct)} C={C}/>
                   <p className="text-[9px]" style={{ color:C.textSec }}>{fmtSize(ram.used)} / {fmtSize(ram.total)}</p>
                   {ram.slots?.length>0 && <p className="text-[9px]" style={{ color:C.textMuted }}>{ram.slots.length} módulo{ram.slots.length!==1?"s":""} · {ram.slots[0]?.type}</p>}
                 </div>
@@ -608,7 +614,7 @@ const SysInfoModal = React.memo(function SysInfoModal({ onClose, C }) {
                       <div className="flex items-center gap-1.5"><Activity size={11} style={{ color:C.accentL }}/><span className="text-[9px] font-bold uppercase tracking-wide" style={{ color:C.textMuted }}>GPU</span></div>
                       {gpus[0].utilization_pct!=null && <span className="text-[11px] font-mono font-bold" style={{ color:lc(gpus[0].utilization_pct) }}>{gpus[0].utilization_pct}%</span>}
                     </div>
-                    {gpus[0].utilization_pct!=null && <Bar pct={gpus[0].utilization_pct} color={lc(gpus[0].utilization_pct)} h="h-1.5"/>}
+                    {gpus[0].utilization_pct!=null && <UsageBar pct={gpus[0].utilization_pct} color={lc(gpus[0].utilization_pct)} C={C}/>}
                     <p className="text-[9px] truncate" style={{ color:C.textSec }}>{gpus[0].vram_bytes>0?fmtSize(gpus[0].vram_bytes)+" VRAM":gpus[0].name}</p>
                     {gpus[0].temperature!=null && (
                       <div className="flex items-center gap-1"><Thermometer size={9} style={{ color:tc(gpus[0].temperature) }}/><span className="text-[9px] font-mono font-bold" style={{ color:tc(gpus[0].temperature) }}>{gpus[0].temperature}°C</span></div>

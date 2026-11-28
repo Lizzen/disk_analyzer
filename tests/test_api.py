@@ -73,7 +73,7 @@ class TestConfig:
         expected_keys = {
             "has_gemini_key", "has_anthropic_key", "has_groq_key",
             "DEFAULT_PROVIDER", "GEMINI_MODEL", "GROQ_MODEL",
-            "CLAUDE_MODEL", "OLLAMA_MODEL",
+            "CLAUDE_MODEL", "OLLAMA_MODEL", "LM_STUDIO_MODEL",
         }
         assert expected_keys.issubset(set(data.keys()))
 
@@ -107,8 +107,20 @@ class TestProvidersStatus:
         data = client.get("/api/providers/status").json()
         assert isinstance(data, dict)
         # Al menos uno de los providers conocidos debe aparecer
-        known = {"gemini", "groq", "claude", "ollama"}
+        known = {"gemini", "groq", "claude", "ollama", "lmstudio"}
         assert len(known & set(data.keys())) > 0
+
+    def test_local_servers_are_not_contacted(self):
+        """conftest bloquea la red: Ollama, LM Studio y llama.cpp (9931/8080)
+        aparecen como no arrancados aunque haya servidores reales en la máquina."""
+        import httpx
+
+        with pytest.raises(httpx.ConnectError):
+            httpx.get("http://127.0.0.1:11434/api/tags")
+        data = client.get("/api/providers/status").json()
+        for pid in ("ollama", "lmstudio", "llamacpp"):
+            assert data[pid]["available"] is False
+            assert data[pid]["error_code"] == "service_unavailable", data[pid]
 
 
 # ── /api/ollama/models ────────────────────────────────────────────────────────
@@ -120,6 +132,19 @@ class TestOllamaModels:
 
     def test_returns_models_key(self):
         data = client.get("/api/ollama/models").json()
+        assert "models" in data
+        assert isinstance(data["models"], list)
+
+
+# ── /api/lmstudio/models ─────────────────────────────────────────────────────
+
+class TestLMStudioModels:
+    def test_returns_200(self):
+        r = client.get("/api/lmstudio/models")
+        assert r.status_code == 200
+
+    def test_returns_models_key(self):
+        data = client.get("/api/lmstudio/models").json()
         assert "models" in data
         assert isinstance(data["models"], list)
 

@@ -1,4 +1,6 @@
 import asyncio
+import atexit
+import itertools
 import json
 import logging
 import queue
@@ -6,7 +8,10 @@ import threading
 import os
 import sys
 import time
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import uuid
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -17,7 +22,18 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # ── Logging ───────────────────────────────────────────────────────────────────
-_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modern_debug.log")
+def _resolve_log_dir(environ=os.environ) -> Path:
+    """Carpeta del log: DISK_ANALYZER_LOG_DIR si está definida (los tests la
+    apuntan a un temporal); si no, %LOCALAPPDATA%\\DiskAnalyzer\\logs."""
+    override = environ.get("DISK_ANALYZER_LOG_DIR", "").strip()
+    if override:
+        return Path(override)
+    return Path(environ.get("LOCALAPPDATA", Path.home())) / "DiskAnalyzer" / "logs"
+
+
+_LOG_DIR = _resolve_log_dir()
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
+_LOG_FILE = str(_LOG_DIR / "disk_analyzer.log")
 logging.basicConfig(
     level=logging.DEBUG,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -32,8 +48,60 @@ log.info("API STARTED — pid=%d", os.getpid())
 
 from core.scanner import DiskScanner
 from core.models import ScanResult, FileEntry, FolderNode
+from core.scan_store import (
+    ScanStore,
+    StoreClosedError,
+    cleanup_stale_scans,
+    default_scan_dir,
+    _dir_prefix,
+)
+from chatbot.providers.registry import LOCAL_PROVIDER_IDS, PROVIDER_IDS, create_provider
 
-app = FastAPI()
+
+def _cleanup_stale_scan_files() -> int:
+    """Borra índices SQLite huérfanos de sesiones anteriores (no el actual)."""
+    keep = [current_scan_store.path] if current_scan_store else []
+    try:
+        removed = cleanup_stale_scans(default_scan_dir(), keep=keep)
+    except Exception:
+        log.exception("cleanup_stale_scans failed")
+        return 0
+    if removed:
+        log.info("Removed %d stale scan index file(s)", removed)
+    return removed
+
+
+def _shutdown_scan_store() -> None:
+    """Cierra y borra el índice del escaneo actual (idempotente)."""
+    global current_scan_store, current_scan_id, _current_scan_stream
+    store = current_scan_store
+    _current_scan_stream = None
+    current_scan_store = None
+    current_scan_id = ""
+    if current_cancel_event:
+        current_cancel_event.set()
+    if store is not None:
+        try:
+            store.close(delete=True)
+        except Exception:
+            log.exception("closing scan store on shutdown failed")
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    _cleanup_stale_scan_files()
+    try:
+        yield
+    finally:
+        _shutdown_scan_store()
+
+
+# app_web.py ejecuta uvicorn en un hilo daemon: al cerrar la ventana el proceso
+# termina sin pasar por el shutdown de FastAPI, así que también usamos atexit.
+atexit.register(_shutdown_scan_store)
+
+app = FastAPI(lifespan=_lifespan)
+APP_VERSION = "1.1.0"
 
 app.add_middleware(
     CORSMiddleware,
@@ -45,13 +113,39 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
+    expose_headers=["X-Scan-Id", "X-Scan-Delete-Streamed"],
 )
+
+
+@app.get("/api/health")
+def health():
+    """Estado mínimo para smoke tests y supervisión del ejecutable."""
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "frozen": bool(getattr(sys, "frozen", False)),
+    }
 
 # ── Estado global ──────────────────────────────────────────────────────────────
 
 current_scan_thread:  Optional[threading.Thread] = None
 current_cancel_event: Optional[threading.Event]  = None
 last_scan_result:     Optional[ScanResult]        = None   # persiste el último scan
+current_scan_store:   Optional[ScanStore]         = None
+current_scan_id:      str                         = ""
+_current_scan_stream = None
+
+# Protege las mutaciones de last_scan_result (folders, heavy_folders,
+# duplicates, files, total_bytes): el bucle de flush del escaneo las modifica
+# en el hilo del event loop y los endpoints síncronos (borrado, riesgos,
+# exportación) las leen/modifican desde el threadpool.
+_scan_result_lock = threading.Lock()
+
+# Serializa la parte en memoria de _forget_deleted_path (borrados simultáneos).
+# Así, mientras un borrado calcula fuera de _scan_result_lock, solo el flush
+# modifica folders/heavy_folders, y solo añadiendo al final.
+# También serializa la lectura y publicación de los archivos para el chat.
+_forget_lock = threading.Lock()
 
 # Máximo de entradas de archivo guardadas en last_scan_result para el contexto del chat.
 # No afecta al streaming al frontend (que recibe todos los archivos en tiempo real).
@@ -60,12 +154,12 @@ _MAX_RESULT_FILES = 50_000
 
 # ── Modelos ────────────────────────────────────────────────────────────────────
 
-_VALID_PROVIDERS = {"gemini", "groq", "claude", "ollama"}
+_VALID_PROVIDERS = set(PROVIDER_IDS)
 
 
 class ChatRequest(BaseModel):
     message:       str           = Field(..., min_length=1, max_length=8000)
-    provider:      str           = Field("gemini", pattern=r"^(gemini|groq|claude|ollama)$")
+    provider:      str           = Field("gemini", pattern=r"^(gemini|groq|claude|ollama|lmstudio|llamacpp)$")
     selected_path: str           = Field("", max_length=1000)
     history:       list[dict]    = Field(default_factory=list, max_length=40)
     temperature:   float         = Field(0.7, ge=0.0, le=2.0)
@@ -79,31 +173,21 @@ class ConfigRequest(BaseModel):
     GEMINI_API_KEY:    Optional[str] = Field(None, max_length=500)
     ANTHROPIC_API_KEY: Optional[str] = Field(None, max_length=500)
     GROQ_API_KEY:      Optional[str] = Field(None, max_length=500)
-    DEFAULT_PROVIDER:  Optional[str] = Field(None, pattern=r"^(gemini|groq|claude|ollama)?$")
+    DEFAULT_PROVIDER:  Optional[str] = Field(None, pattern=r"^(gemini|groq|claude|ollama|lmstudio|llamacpp)?$")
     GEMINI_MODEL:      Optional[str] = Field(None, max_length=100)
     GROQ_MODEL:        Optional[str] = Field(None, max_length=100)
     CLAUDE_MODEL:      Optional[str] = Field(None, max_length=100)
     OLLAMA_MODEL:      Optional[str] = Field(None, max_length=100)
+    LM_STUDIO_MODEL:   Optional[str] = Field(None, max_length=200)
+    LLAMACPP_MODEL:    Optional[str] = Field(None, max_length=200)
+    LLAMACPP_BASE_URL: Optional[str] = Field(None, max_length=300, pattern=r"^((https?://)?[^\s/]+(/[^\s]*)?)?$")
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _get_provider(provider_id: str):
     """Instancia el provider solicitado."""
-    from chatbot.providers.gemini import GeminiProvider
-    from chatbot.providers.groq_p import GroqProvider
-    from chatbot.providers.claude import ClaudeProvider
-    from chatbot.providers.ollama import OllamaProvider
-    from chatbot import config as cfg
-
-    mapping = {
-        "gemini": GeminiProvider,
-        "groq":   GroqProvider,
-        "claude": ClaudeProvider,
-        "ollama": lambda: OllamaProvider(cfg.OLLAMA_MODEL),
-    }
-    factory = mapping.get(provider_id, GeminiProvider)
-    return factory() if not callable(factory()) else factory()
+    return create_provider(provider_id)
 
 
 def _build_scan_result_from_ws_data(data: dict) -> ScanResult:
@@ -114,9 +198,69 @@ def _build_scan_result_from_ws_data(data: dict) -> ScanResult:
     return last_scan_result or ScanResult(root_path="")
 
 
-def run_scanner(path: str, q: queue.Queue, cancel_event: threading.Event):
+class ScanMessageQueue(queue.Queue):
+    """Cola acotada que libera al productor cuando el escaneo se cancela."""
+
+    def __init__(self, cancel_event: threading.Event, maxsize: int = 128):
+        super().__init__(maxsize=maxsize)
+        self._cancel_event = cancel_event
+
+    def put(self, item, block=True, timeout=None):
+        while not self._cancel_event.is_set():
+            try:
+                return super().put(item, block=True, timeout=0.2)
+            except queue.Full:
+                continue
+        return None
+
+
+class _ScanStream:
+    """Coordina las escrituras del flush y los borrados del mismo escaneo."""
+
+    def __init__(self, result: ScanResult, store: ScanStore):
+        self.result = result
+        self.store = store
+        self.lock = threading.Lock()
+        self.active = True
+        self.deleted_paths: set[str] = set()
+        self.deleted_prefixes: tuple[str, ...] = ()
+        self.removed_by_ancestor: dict[str, tuple[int, int]] = {}
+        self.removed_files = 0
+        self.removed_bytes = 0
+        self.pending_deletions: list[dict] = []
+
+    def contains_deleted_path(self, path: str) -> bool:
+        key = os.path.normcase(path)
+        return key in self.deleted_paths or key.startswith(self.deleted_prefixes)
+
+    def count_removed(self, path: str, files: int, size: int) -> None:
+        self.removed_files += files
+        self.removed_bytes += size
+        current = os.path.dirname(os.path.normcase(os.path.normpath(path)))
+        while current:
+            prev_files, prev_bytes = self.removed_by_ancestor.get(current, (0, 0))
+            self.removed_by_ancestor[current] = (prev_files + files, prev_bytes + size)
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+
+    def take_deletions(self, *, finish: bool = False) -> list[dict]:
+        with self.lock:
+            if finish:
+                self.active = False
+            pending, self.pending_deletions = self.pending_deletions, []
+            return pending
+
+
+def run_scanner(
+    path: str,
+    q: queue.Queue,
+    cancel_event: threading.Event,
+    scan_id: str,
+):
     log.info("SCANNER THREAD START  path=%s", path)
-    scanner = DiskScanner(q, cancel_event)
+    scanner = DiskScanner(q, cancel_event, scan_id=scan_id)
     try:
         scanner.scan(path)
         log.info("SCANNER THREAD DONE  path=%s  queue_size=%d", path, q.qsize())
@@ -138,6 +282,7 @@ def _is_loopback_origin(origin: str) -> bool:
 @app.websocket("/ws/scan")
 async def scan_socket(websocket: WebSocket):
     global current_scan_thread, current_cancel_event, last_scan_result
+    global current_scan_store, current_scan_id, _current_scan_stream
 
     origin = websocket.headers.get("origin", "")
     if not _is_loopback_origin(origin):
@@ -175,20 +320,43 @@ async def scan_socket(websocket: WebSocket):
                     log.info("WS cancelling previous scan")
                     current_cancel_event.set()
                 if current_scan_thread:
-                    current_scan_thread.join(timeout=1.0)
+                    # Fuera del event loop: join() bloquearía al resto de peticiones.
+                    await asyncio.to_thread(current_scan_thread.join, 1.0)
 
-                last_scan_result = ScanResult(root_path=path)
+                previous_store = current_scan_store
+                scan_id = uuid.uuid4().hex
+                stream = _ScanStream(ScanResult(root_path=path), ScanStore(scan_id, path))
+                last_scan_result = stream.result
+                current_scan_id = scan_id
+                current_scan_store = stream.store
+                _current_scan_stream = stream
+                if previous_store is not None:
+                    # close() puede esperar a una escritura en curso o a que se
+                    # suelten lecturas interrumpidas: en un hilo aparte.
+                    asyncio.get_running_loop().run_in_executor(
+                        None, _close_store_quietly, previous_store
+                    )
 
-                q = queue.Queue()
                 current_cancel_event = threading.Event()
+                q = ScanMessageQueue(current_cancel_event)
                 current_scan_thread = threading.Thread(
                     target=run_scanner,
-                    args=(path, q, current_cancel_event),
+                    args=(path, q, current_cancel_event, scan_id),
                     daemon=True,
                 )
                 current_scan_thread.start()
                 log.info("WS scanner thread started  path=%s", path)
-                asyncio.create_task(flush_queue_to_ws(q, websocket, current_cancel_event))
+                asyncio.create_task(
+                    flush_queue_to_ws(
+                        q,
+                        websocket,
+                        current_cancel_event,
+                        current_scan_thread,
+                        last_scan_result,
+                        current_scan_store,
+                        stream,
+                    )
+                )
 
             elif command == "cancel":
                 log.info("WS cancel received")
@@ -199,6 +367,13 @@ async def scan_socket(websocket: WebSocket):
         log.warning("WS disconnected — cancelling scan")
         if current_cancel_event:
             current_cancel_event.set()
+
+
+def _close_store_quietly(store: ScanStore) -> None:
+    try:
+        store.close(delete=True)
+    except Exception:
+        log.exception("closing previous scan store failed")
 
 
 def _sanitize_msg(m: dict) -> dict:
@@ -217,8 +392,171 @@ def _sanitize_msg(m: dict) -> dict:
     return {**m, "duplicates": safe_dups}
 
 
-async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: threading.Event):
-    global last_scan_result
+def _populate_result_files(
+    scan_result: ScanResult | None,
+    scan_store: ScanStore | None,
+) -> bool:
+    """Rellena scan_result.files (contexto del chat) con los mayores archivos del índice."""
+    if scan_result is None or scan_store is None or scan_store.closed:
+        return False
+    try:
+        with _forget_lock:
+            files = scan_store.query(
+                limit=_MAX_RESULT_FILES,
+                sort="size",
+                order="desc",
+            )["files"]
+            with _scan_result_lock:
+                scan_result.files = files
+        return True
+    except Exception:
+        # El índice puede haberse cerrado si empezó otro escaneo entretanto.
+        log.warning("could not populate scan_result.files from store", exc_info=True)
+        return False
+
+
+def _apply_folder_msg(scan_result: ScanResult, m: dict) -> None:
+    """Aplica un mensaje 'folder'/'heavy_folder'. Llamar con _scan_result_lock."""
+    if m.get("type") == "folder":
+        path   = m.get("path", "")
+        parent = m.get("parent", "")
+        size   = m.get("size", 0)
+        fc     = m.get("file_count", 0)
+        node = scan_result.folders.get(path)
+        if node is not None:
+            node.size       += size
+            node.file_count += fc
+        else:
+            scan_result.folders[path] = FolderNode(
+                path=path,
+                name=os.path.basename(path) or path,
+                size=size,
+                parent=parent,
+                file_count=fc,
+            )
+    else:
+        scan_result.heavy_folders.append({
+            "path":   m.get("path", ""),
+            "name":   m.get("name", ""),
+            "parent": m.get("parent", ""),
+            "size":   m.get("size", 0),
+        })
+
+
+def _apply_scan_messages(
+    msgs: list[dict], scan_result: ScanResult | None, scan_store: ScanStore | None,
+    stream: _ScanStream | None,
+) -> tuple[list[dict], int]:
+    if scan_result is None:
+        return msgs, 0
+
+    with stream.lock if stream is not None else nullcontext():
+        outgoing = []
+        if stream is not None:
+            outgoing, stream.pending_deletions = stream.pending_deletions, []
+        files = 0
+        for message in msgs:
+            t = message.get("type")
+            if stream is not None and stream.deleted_paths:
+                if t == "file_batch":
+                    entries = []
+                    for entry in message.get("entries", []):
+                        path = entry.get("path", "")
+                        if stream.contains_deleted_path(path):
+                            stream.count_removed(path, 1, entry.get("size", 0))
+                        else:
+                            entries.append(entry)
+                    if not entries:
+                        continue
+                    message = {**message, "entries": entries}
+                elif t in ("folder", "heavy_folder"):
+                    path = message.get("path", "")
+                    if stream.contains_deleted_path(path):
+                        continue
+                    removed, size = stream.removed_by_ancestor.get(os.path.normcase(path), (0, 0))
+                    if removed:
+                        message = {
+                            **message,
+                            "size": max(0, message.get("size", 0) - size),
+                            "file_count": max(0, message.get("file_count", 0) - removed),
+                        }
+            if t == "file_batch":
+                entries = message.get("entries", [])
+                files += len(entries)
+                if scan_store:
+                    scan_store.add_files(entries)
+            elif t in ("folder", "heavy_folder"):
+                with _scan_result_lock:
+                    _apply_folder_msg(scan_result, message)
+            outgoing.append(message)
+        return outgoing, files
+
+
+def _finalize_scan_messages(outgoing: list[dict], done_index: int,
+                            scan_result: ScanResult | None, stream: _ScanStream | None) -> None:
+    message = outgoing[done_index]
+    with stream.lock if stream is not None else nullcontext():
+        if stream is not None and stream.deleted_paths:
+            duplicates = message.get("duplicates", {}).copy()
+            _apply_duplicate_changes(
+                duplicates, _duplicate_changes(duplicates.items(), stream.contains_deleted_path)
+            )
+            message = {**message, "duplicates": duplicates}
+            for key, removed in (("total_bytes", stream.removed_bytes), ("bytes_scanned", stream.removed_bytes),
+                                 ("files_scanned", stream.removed_files)):
+                if key in message:
+                    message[key] = max(0, message[key] - removed)
+            outgoing[done_index:done_index + 1] = [*stream.pending_deletions, message]
+            stream.pending_deletions = []
+        if scan_result is not None:
+            # El borrado puede modificar el resultado mientras se serializa 'done'.
+            with _scan_result_lock:
+                scan_result.total_bytes = message.get("total_bytes", 0)
+                scan_result.elapsed = message.get("elapsed", 0.0)
+                scan_result.duplicates = message.get("duplicates", {}).copy()
+
+
+async def flush_queue_to_ws(
+    q: queue.Queue,
+    websocket: WebSocket,
+    cancel_event: threading.Event,
+    scan_thread: threading.Thread | None = None,
+    scan_result: ScanResult | None = None,
+    scan_store: ScanStore | None = None,
+    stream: _ScanStream | None = None,
+):
+    # Parámetros opcionales para conservar compatibilidad con pruebas y llamadas antiguas.
+    scan_result = scan_result or last_scan_result
+    scan_store = scan_store or current_scan_store
+    populated = False
+    try:
+        populated = await _flush_queue_loop(
+            q, websocket, cancel_event, scan_thread, scan_result, scan_store, stream
+        )
+    finally:
+        if stream is not None:
+            pending = await asyncio.to_thread(stream.take_deletions, finish=True)
+            if pending:
+                try:
+                    await websocket.send_json(pending)
+                except Exception:
+                    log.info("could not send pending scan deletions", exc_info=True)
+        # Termine como termine (cancelación, scanner muerto, error raíz o
+        # excepción) el contexto del chat refleja lo que hay en el índice.
+        # En 'done' ya se rellenó antes de enviar el mensaje.
+        if not populated:
+            await asyncio.to_thread(_populate_result_files, scan_result, scan_store)
+
+
+async def _flush_queue_loop(
+    q: queue.Queue,
+    websocket: WebSocket,
+    cancel_event: threading.Event,
+    scan_thread: threading.Thread | None,
+    scan_result: ScanResult | None,
+    scan_store: ScanStore | None,
+    stream: _ScanStream | None,
+):
     msgs_sent   = 0
     files_sent  = 0
     t_start     = time.time()
@@ -229,15 +567,19 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
     while not cancel_event.is_set():
         try:
             if q.empty():
+                if stream is not None and stream.pending_deletions:
+                    pending = await asyncio.to_thread(stream.take_deletions)
+                    if pending:
+                        await websocket.send_json(pending)
                 # Log periódico cada 5s para saber que el flush sigue vivo
                 now = time.time()
                 if now - last_log >= 5:
                     log.debug("FLUSH alive  msgs_sent=%d  files_sent=%d  elapsed=%.1fs  queue_empty=True  scanner_alive=%s",
                               msgs_sent, files_sent, now - t_start,
-                              current_scan_thread.is_alive() if current_scan_thread else "N/A")
+                              scan_thread.is_alive() if scan_thread else "N/A")
                     last_log = now
                 # Si el scanner terminó y la queue está vacía, salimos
-                if current_scan_thread and not current_scan_thread.is_alive():
+                if scan_thread and not scan_thread.is_alive() and q.empty():
                     log.warning("FLUSH scanner thread dead but no 'done' msg — queue empty, exiting flush")
                     break
                 await asyncio.sleep(0.05)
@@ -251,65 +593,46 @@ async def flush_queue_to_ws(q: queue.Queue, websocket: WebSocket, cancel_event: 
                 types_in_batch = [m.get("type") for m in msgs]
                 log.debug("FLUSH batch=%d  types=%s", len(msgs), types_in_batch)
 
-                if last_scan_result is not None:
-                    for m in msgs:
-                        t = m.get("type")
-                        if t == "folder":
-                            path   = m.get("path", "")
-                            parent = m.get("parent", "")
-                            size   = m.get("size", 0)
-                            fc     = m.get("file_count", 0)
-                            if path in last_scan_result.folders:
-                                last_scan_result.folders[path].size       += size
-                                last_scan_result.folders[path].file_count += fc
-                            else:
-                                last_scan_result.folders[path] = FolderNode(
-                                    path=path,
-                                    name=os.path.basename(path) or path,
-                                    size=size,
-                                    parent=parent,
-                                    file_count=fc,
-                                )
-                        elif t == "file_batch":
-                            batch_entries = m.get("entries", [])
-                            files_sent += len(batch_entries)
-                            # Store raw dicts — avoids 100k Pydantic object constructions.
-                            # Limit to _MAX_RESULT_FILES keeping the largest files (useful for chat context).
-                            remaining = _MAX_RESULT_FILES - len(last_scan_result.files)
-                            if remaining > 0:
-                                last_scan_result.files.extend(batch_entries[:remaining])
-                        elif t == "heavy_folder":
-                            last_scan_result.heavy_folders.append({
-                                "path":   m.get("path", ""),
-                                "name":   m.get("name", ""),
-                                "parent": m.get("parent", ""),
-                                "size":   m.get("size", 0),
-                            })
-                        elif t == "done":
-                            last_scan_result.total_bytes = m.get("total_bytes", 0)
-                            last_scan_result.elapsed     = m.get("elapsed", 0.0)
-                            last_scan_result.duplicates  = m.get("duplicates", {})
-                            log.info("FLUSH got 'done'  total_bytes=%d  elapsed=%.2fs  files_sent=%d",
-                                     last_scan_result.total_bytes, last_scan_result.elapsed, files_sent)
+                outgoing, files = await asyncio.to_thread(
+                    _apply_scan_messages, msgs, scan_result, scan_store, stream
+                )
+                files_sent += files
+                done_index = next((i for i, msg in enumerate(outgoing) if msg.get("type") == "done"), None)
+                if done_index is not None:
+                    # Antes de enviar 'done' para que el chat ya lo vea.
+                    await asyncio.to_thread(_populate_result_files, scan_result, scan_store)
+                    await asyncio.to_thread(_finalize_scan_messages, outgoing, done_index, scan_result, stream)
+                if cancel_event.is_set():
+                    outgoing = [m for m in outgoing if m.get("type") == "deleted"]
+                if outgoing:
+                    await websocket.send_json([_sanitize_msg(m) for m in outgoing])
+                    msgs_sent += len(outgoing)
+                if cancel_event.is_set():
+                    return done_index is not None
 
-                safe_msgs = [_sanitize_msg(m) for m in msgs]
-                await websocket.send_json(safe_msgs)
-                msgs_sent += len(msgs)
-
-                for msg in msgs:
+                for msg in outgoing:
                     if msg.get("type") == "done":
                         log.info("FLUSH complete  total_msgs=%d  files=%d  elapsed=%.1fs",
                                  msgs_sent, files_sent, time.time() - t_start)
-                        return
-                    if msg.get("type") == "error" and msg.get("path") == last_scan_result.root_path:
+                        return True
+                    if (
+                        msg.get("type") == "error"
+                        and scan_result is not None
+                        and msg.get("path") == scan_result.root_path
+                    ):
                         log.error("FLUSH root error: %s", msg.get("msg"))
-                        return
+                        return False
 
+        except StoreClosedError:
+            # Empezó otro escaneo y cerró este índice: este flush ya no aplica.
+            log.info("FLUSH scan store closed — exiting")
+            break
         except Exception:
             log.exception("FLUSH exception — exiting")
             break
 
     log.info("FLUSH ended  cancelled=%s  msgs_sent=%d", cancel_event.is_set(), msgs_sent)
+    return False
 
 
 # ── Chat SSE ───────────────────────────────────────────────────────────────────
@@ -326,21 +649,7 @@ async def chat(req: ChatRequest):
     # Seleccionar provider
     pid = req.provider or cfg.DEFAULT_PROVIDER
     try:
-        if pid == "gemini":
-            from chatbot.providers.gemini import GeminiProvider
-            provider = GeminiProvider()
-        elif pid == "groq":
-            from chatbot.providers.groq_p import GroqProvider
-            provider = GroqProvider()
-        elif pid == "claude":
-            from chatbot.providers.claude import ClaudeProvider
-            provider = ClaudeProvider()
-        elif pid == "ollama":
-            from chatbot.providers.ollama import OllamaProvider
-            provider = OllamaProvider(cfg.OLLAMA_MODEL)
-        else:
-            from chatbot.providers.gemini import GeminiProvider
-            provider = GeminiProvider()
+        provider = _get_provider(pid)
     except Exception as e:
         log.exception("chat: provider init failed")
         async def _err():
@@ -372,10 +681,16 @@ async def chat(req: ChatRequest):
         except Exception:
             pass  # imagen inválida — ignorar silenciosamente
 
+    # Si el índice tiene filas pero el contexto aún no (p. ej. escaneo en curso),
+    # usamos los archivos más grandes del índice.
+    scan = last_scan_result
+    if scan is not None and not scan.files:
+        await asyncio.to_thread(_populate_result_files, scan, current_scan_store)
+
     messages = build_messages(
         history=req.history,
         user_input=req.message,
-        scan=last_scan_result,
+        scan=scan,
         selected_path=req.selected_path,
         image_b64=image_b64,
         image_mime=image_mime,
@@ -394,7 +709,8 @@ async def chat(req: ChatRequest):
                           temperature=req.temperature, max_tokens=req.max_tokens)
         except Exception as e:
             log.exception("chat: streaming thread error")
-            loop.call_soon_threadsafe(chunk_queue.put_nowait, {"error": "Error al generar respuesta."})
+            error = (str(e) or "Error al generar respuesta.") if pid in LOCAL_PROVIDER_IDS else "Error al generar respuesta."
+            loop.call_soon_threadsafe(chunk_queue.put_nowait, {"error": error})
         finally:
             loop.call_soon_threadsafe(chunk_queue.put_nowait, None)  # sentinel
 
@@ -426,10 +742,13 @@ def get_config():
         "has_anthropic_key": _mask("ANTHROPIC_API_KEY"),
         "has_groq_key":      _mask("GROQ_API_KEY"),
         "DEFAULT_PROVIDER":  saved.get("DEFAULT_PROVIDER", "gemini"),
-        "GEMINI_MODEL":      saved.get("GEMINI_MODEL", "gemini-2.0-flash-lite"),
-        "GROQ_MODEL":        saved.get("GROQ_MODEL", "llama-3.1-70b-versatile"),
-        "CLAUDE_MODEL":      saved.get("CLAUDE_MODEL", "claude-haiku-4-5-20251001"),
+        "GEMINI_MODEL":      saved.get("GEMINI_MODEL", cfg.DEFAULT_GEMINI_MODEL),
+        "GROQ_MODEL":        saved.get("GROQ_MODEL", cfg.DEFAULT_GROQ_MODEL),
+        "CLAUDE_MODEL":      saved.get("CLAUDE_MODEL", cfg.DEFAULT_CLAUDE_MODEL),
         "OLLAMA_MODEL":      saved.get("OLLAMA_MODEL", "llama3.2"),
+        "LM_STUDIO_MODEL":   saved.get("LM_STUDIO_MODEL", ""),
+        "LLAMACPP_MODEL":    saved.get("LLAMACPP_MODEL", ""),
+        "LLAMACPP_BASE_URL": saved.get("LLAMACPP_BASE_URL", ""),
     }
 
 
@@ -449,6 +768,11 @@ def save_config(req: ConfigRequest):
         groq_model=req.GROQ_MODEL      or "",
         claude_model=req.CLAUDE_MODEL  or "",
         ollama_model=req.OLLAMA_MODEL  or "",
+        # None = no cambiar; "" = volver a modo automático.
+        lm_studio_model=req.LM_STUDIO_MODEL,
+        llamacpp_model=req.LLAMACPP_MODEL,
+        # None = no cambiar; "" = URL por defecto (http://127.0.0.1:9931).
+        llamacpp_base_url=req.LLAMACPP_BASE_URL,
     )
     return {"ok": True}
 
@@ -457,45 +781,48 @@ def save_config(req: ConfigRequest):
 def providers_status():
     """Devuelve el estado de disponibilidad de cada provider."""
     from chatbot.config import all_providers_status
+    from chatbot.providers.local_http import local_error_code
+
     status = all_providers_status()
-    return {pid: {"available": ok, "reason": msg} for pid, (ok, msg) in status.items()}
+    result = {}
+    for pid, (ok, msg) in status.items():
+        item = {"available": ok, "reason": msg}
+        if not ok and pid in LOCAL_PROVIDER_IDS:
+            item["error_code"] = local_error_code(RuntimeError(msg))
+        result[pid] = item
+    return result
 
 
 class TestProviderRequest(BaseModel):
     provider: str = Field(
         ...,
-        pattern="^(gemini|groq|claude|ollama)$",
+        pattern="^(gemini|groq|claude|ollama|lmstudio|llamacpp)$",
         max_length=20,
-        description="Proveedor a probar: gemini, groq, claude u ollama.",
+        description="Proveedor a probar: gemini, groq, claude, ollama, lmstudio o llamacpp.",
     )
 
 
 @app.post("/api/providers/test")
 def test_provider(body: TestProviderRequest):
     """Hace una llamada real mínima al proveedor y devuelve la respuesta."""
-    from chatbot.providers.gemini import GeminiProvider
-    from chatbot.providers.claude import ClaudeProvider
-    from chatbot.providers.groq_p import GroqProvider
-    from chatbot.providers.ollama import OllamaProvider
     from chatbot.providers.base   import Message
-    from chatbot import config as cfg
 
-    providers_map = {
-        "gemini": GeminiProvider,
-        "claude": ClaudeProvider,
-        "groq":   GroqProvider,
-        "ollama": lambda: OllamaProvider(cfg.OLLAMA_MODEL),
-    }
-
-    if body.provider not in providers_map:
+    if body.provider not in _VALID_PROVIDERS:
         return {"ok": False, "response": "", "error": f"Proveedor desconocido: {body.provider}"}
 
-    factory = providers_map[body.provider]
-    p = factory() if callable(factory) else factory
+    try:
+        p = _get_provider(body.provider)
+    except Exception as exc:
+        return {"ok": False, "response": "", "error": str(exc)}
 
     ok, reason = p.is_available()
     if not ok:
-        return {"ok": False, "response": "", "error": reason}
+        payload = {"ok": False, "response": "", "error": reason}
+        if body.provider in LOCAL_PROVIDER_IDS:
+            from chatbot.providers.local_http import local_error_code
+
+            payload["error_code"] = local_error_code(RuntimeError(reason))
+        return payload
 
     try:
         reply = p.send(
@@ -505,7 +832,12 @@ def test_provider(body: TestProviderRequest):
         )
         return {"ok": True, "response": reply.strip(), "error": ""}
     except Exception as exc:
-        return {"ok": False, "response": "", "error": str(exc)}
+        payload = {"ok": False, "response": "", "error": str(exc)}
+        if body.provider in LOCAL_PROVIDER_IDS:
+            from chatbot.providers.local_http import local_error_code
+
+            payload["error_code"] = local_error_code(exc)
+        return payload
 
 
 @app.get("/api/ollama/models")
@@ -513,11 +845,85 @@ def ollama_models():
     """Lista los modelos Ollama instalados localmente."""
     try:
         from chatbot.providers.ollama import OllamaProvider
-        models = OllamaProvider().available_models()
-        return {"models": models, "ok": True}
+        provider = OllamaProvider()
+        return {"models": provider.list_models(), "ok": True}
     except Exception as e:
         log.warning("ollama_models error: %s", e)
-        return {"models": [], "ok": False, "error": "No se pudo conectar con Ollama"}
+        from chatbot.providers.local_http import local_error_code
+
+        return {
+            "models": [],
+            "ok": False,
+            "error": str(e),
+            "error_code": local_error_code(e),
+        }
+
+
+@app.get("/api/lmstudio/models")
+def lmstudio_models():
+    """Lista los modelos expuestos por el servidor local de LM Studio."""
+    try:
+        from chatbot.providers.lmstudio import LMStudioProvider
+        provider = LMStudioProvider()
+        return {"models": provider.list_models(), "ok": True}
+    except Exception as e:
+        log.warning("lmstudio_models error: %s", e)
+        from chatbot.providers.local_http import local_error_code
+
+        return {
+            "models": [],
+            "ok": False,
+            "error": str(e),
+            "error_code": local_error_code(e),
+        }
+
+
+@app.get("/api/llamacpp/models")
+def llamacpp_models():
+    """Lista los modelos de chat expuestos por llama-server (llama.cpp)."""
+    try:
+        from chatbot import config as cfg
+        from chatbot.providers.llamacpp import LlamaCppProvider
+        provider = LlamaCppProvider(cfg.LLAMACPP_MODEL)
+        return {"models": provider.list_models(), "ok": True, "base_url": provider.base_url}
+    except Exception as e:
+        log.warning("llamacpp_models error: %s", e)
+        from chatbot.providers.local_http import local_error_code
+
+        return {
+            "models": [],
+            "ok": False,
+            "error": str(e),
+            "error_code": local_error_code(e),
+        }
+
+
+@app.get("/api/models/{provider_id}")
+def cloud_models(provider_id: str):
+    """Modelos de chat de un proveedor cloud consultados a su API.
+
+    Sin clave o ante cualquier error devuelve la lista estática del catálogo
+    (``source: "static"``) para que la UI siempre tenga opciones válidas.
+    """
+    from chatbot.model_catalog import CLOUD_MODELS
+    from chatbot.providers.registry import CLOUD_PROVIDER_IDS
+
+    if provider_id not in CLOUD_PROVIDER_IDS:
+        raise HTTPException(status_code=404, detail="Proveedor cloud desconocido")
+    static = list(CLOUD_MODELS.get(provider_id, ()))
+    try:
+        provider = _get_provider(provider_id)
+        ok, reason = provider.is_available()
+        if not ok:
+            return {"models": static, "ok": False, "source": "static", "error": reason}
+        models = provider.list_models()
+        if not models:
+            return {"models": static, "ok": False, "source": "static",
+                    "error": "La API no devolvió modelos de chat."}
+        return {"models": models, "ok": True, "source": "api"}
+    except Exception as e:
+        log.warning("cloud_models(%s) error: %s", provider_id, e)
+        return {"models": static, "ok": False, "source": "static", "error": str(e)[:300]}
 
 
 def _validate_file_path(path: str) -> tuple[bool, str]:
@@ -559,26 +965,252 @@ def open_in_explorer_endpoint(body: dict):
         return {"ok": False, "error": "No se pudo abrir en el explorador"}
 
 
-@app.post("/api/trash")
-def trash_endpoint(body: dict):
-    """Mueve un archivo/carpeta a la Papelera de reciclaje."""
-    ok, result = _validate_file_path(body.get("path", ""))
+def _forget_deleted_path(
+    path: str, *, stream: _ScanStream | None = None, categories: dict[str, int] | None = None,
+) -> tuple[int, int]:
+    """
+    Quita del índice y de last_scan_result un archivo/carpeta ya borrado del disco
+    para que no reaparezca en la lista, la exportación ni los riesgos.
+    Devuelve (archivos quitados, bytes que sumaban).
+
+    El archivo ya no existe cuando se llama: los fallos (índice cerrado por un
+    escaneo nuevo, etc.) se registran pero no se propagan.
+    """
+    target = os.path.normcase(path)
+    prefix = os.path.normcase(_dir_prefix(path))
+
+    def _under(candidate: str) -> bool:
+        key = os.path.normcase(candidate or "")
+        return key == target or key.startswith(prefix)
+
+    removed = 0
+    removed_bytes = 0
+    store = stream.store if stream is not None else current_scan_store
+    scan = stream.result if stream is not None else last_scan_result
+    if store is not None:
+        try:
+            if categories is None:
+                removed, removed_bytes = store.remove_path_measured(path)
+            else:
+                removed, removed_bytes = store.remove_path_measured(path, categories=categories)
+        except StoreClosedError:
+            log.info("scan store closed while forgetting deleted path: %s", path)
+            store = None
+            removed = removed_bytes = 0
+        except Exception:
+            log.exception("could not remove deleted path from scan store: %s", path)
+
+    if scan is None:
+        return removed, removed_bytes
+
+    with _forget_lock:
+        mem_removed, mem_bytes = _forget_in_memory(
+            scan, path, _under, removed, removed_bytes, use_memory_counts=store is None
+        )
+    if store is None:
+        removed, removed_bytes = mem_removed, mem_bytes
+    return removed, removed_bytes
+
+
+def _fget(f, key, default=None):
+    return f.get(key, default) if isinstance(f, dict) else getattr(f, key, default)
+
+
+def _split_files(files, under) -> tuple[list, int, int]:
+    kept = []
+    removed = 0
+    removed_bytes = 0
+    for f in files:
+        if under(_fget(f, "path", "")):
+            removed += 1
+            removed_bytes += int(_fget(f, "size", 0) or 0)
+        else:
+            kept.append(f)
+    return kept, removed, removed_bytes
+
+
+def _duplicate_changes(items, under) -> dict:
+    """{clave: rutas que quedan, o None si el grupo deja de ser duplicado}."""
+    changes = {}
+    for key, paths in items:
+        kept = [p for p in paths if not under(p)]
+        if len(kept) == len(paths):
+            continue
+        changes[key] = kept if len(kept) >= 2 else None
+    return changes
+
+
+def _apply_duplicate_changes(duplicates: dict, changes: dict) -> None:
+    for key, kept in changes.items():
+        if kept is None:
+            duplicates.pop(key, None)
+        elif key in duplicates:
+            duplicates[key] = kept
+
+
+def _forget_in_memory(scan: ScanResult, path: str, under, removed: int,
+                      removed_bytes: int, *, use_memory_counts: bool) -> tuple[int, int]:
+    """Quita `path` de last_scan_result. Llamar con _forget_lock.
+
+    Para no bloquear el bucle de flush (que toma _scan_result_lock por cada
+    mensaje) durante O(archivos + carpetas + duplicados), bajo el lock solo se
+    hace una instantánea y luego se aplican los cambios; el recorrido con
+    normcase va fuera. Las inserciones concurrentes del flush se respetan:
+
+    * folders/heavy_folders solo crecen por el final (el flush añade; borrar
+      solo lo hace esta función, serializada por _forget_lock): lo añadido
+      entre la instantánea y la aplicación se revisa bajo el lock (es poco).
+    * files/duplicates se sustituyen enteros (_populate_result_files, 'done'):
+      si cambió el objeto se recalcula bajo el lock (raro).
+
+    Devuelve (archivos, bytes) quitados de scan.files.
+    """
+    # 1) Instantánea (breve) bajo el lock.
+    with _scan_result_lock:
+        files_ref = scan.files
+        files_len = len(files_ref)
+        folder_keys = list(scan.folders)
+        heavy_ref = scan.heavy_folders
+        heavy_snapshot = list(heavy_ref)
+        dups_ref = scan.duplicates
+        dup_items = list(dups_ref.items()) if isinstance(dups_ref, dict) else None
+
+    # 2) Cálculo sin lock.
+    kept_files, mem_removed, mem_bytes = _split_files(files_ref, under)
+    folders_to_remove = [k for k in folder_keys if under(k)]
+    heavy_drop = {
+        i for i, h in enumerate(heavy_snapshot)
+        if under(h.get("path", "") if isinstance(h, dict) else "")
+    }
+    dup_changes = _duplicate_changes(dup_items, under) if dup_items is not None else {}
+
+    def _heavy_under(h) -> bool:
+        return under(h.get("path", "") if isinstance(h, dict) else "")
+
+    # 3) Aplicación bajo el lock.
+    with _scan_result_lock:
+        if scan.files is not files_ref or len(scan.files) != files_len:
+            kept_files, mem_removed, mem_bytes = _split_files(scan.files, under)
+        if mem_removed:
+            scan.files = kept_files
+        if use_memory_counts:
+            removed, removed_bytes = mem_removed, mem_bytes
+
+        # Carpetas: quitar la borrada y sus subcarpetas, descontar de los ancestros.
+        popped = 0
+        for key in folders_to_remove:
+            if scan.folders.pop(key, None) is not None:
+                popped += 1
+        added = len(scan.folders) - (len(folder_keys) - popped)
+        if added > 0:
+            # Insertadas por el flush tras la instantánea: son las últimas.
+            late = [k for k in itertools.islice(reversed(scan.folders), added) if under(k)]
+            for key in late:
+                del scan.folders[key]
+        elif added < 0:
+            # No debería pasar (otro borrado fuera de _forget_lock): repaso completo.
+            for key in [k for k in scan.folders if under(k)]:
+                del scan.folders[key]
+        if removed_bytes or removed:
+            current = os.path.dirname(path)
+            while current:
+                node = scan.folders.get(current)
+                if node is not None:
+                    node.size = max(0, node.size - removed_bytes)
+                    node.file_count = max(0, node.file_count - removed)
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+            scan.total_bytes = max(0, scan.total_bytes - removed_bytes)
+
+        heavy_now = scan.heavy_folders
+        if heavy_now is heavy_ref and len(heavy_now) >= len(heavy_snapshot):
+            if heavy_drop or len(heavy_now) > len(heavy_snapshot):
+                n = len(heavy_snapshot)
+                scan.heavy_folders = [
+                    h for i, h in enumerate(heavy_now[:n]) if i not in heavy_drop
+                ] + [h for h in heavy_now[n:] if not _heavy_under(h)]
+        else:
+            scan.heavy_folders = [h for h in heavy_now if not _heavy_under(h)]
+
+        if isinstance(scan.duplicates, dict):
+            if scan.duplicates is dups_ref:
+                _apply_duplicate_changes(scan.duplicates, dup_changes)
+            else:
+                # 'done' sustituyó los duplicados entretanto: recalcular.
+                _apply_duplicate_changes(
+                    scan.duplicates,
+                    _duplicate_changes(list(scan.duplicates.items()), under),
+                )
+
+    return mem_removed, mem_bytes
+
+
+def _delete_response(ok: bool, error, removed: int = 0, removed_bytes: int = 0) -> dict:
+    return {
+        "ok": bool(ok),
+        "error": error,
+        "removed": int(removed),
+        "removed_bytes": int(removed_bytes),
+    }
+
+
+def _delete_and_forget(raw_path, delete_fn, response: Response) -> dict:
+    ok, result = _validate_file_path(raw_path)
     if not ok:
-        return {"ok": False, "error": result}
-    from core.trash import send_to_recycle_bin
-    ok2, err = send_to_recycle_bin(result)
-    return {"ok": ok2, "error": err}
+        return _delete_response(False, result)
+    is_folder = os.path.isdir(result)
+    ok2, err = delete_fn(result)
+    if not ok2:
+        return _delete_response(False, err)
+    # El archivo ya se borró: pase lo que pase al actualizar el índice, la
+    # respuesta es ok (como mucho con removed=0).
+    try:
+        stream = _current_scan_stream
+        if stream is None or stream.store is not current_scan_store or stream.result is not last_scan_result:
+            removed, removed_bytes = _forget_deleted_path(result)
+        else:
+            response.headers["X-Scan-Id"] = stream.store.scan_id
+            path_key = os.path.normcase(result)
+            root_key = os.path.normcase(stream.result.root_path)
+            with stream.lock:
+                streamed = stream.active and (
+                    path_key == root_key or path_key.startswith(_dir_prefix(root_key))
+                    or root_key.startswith(_dir_prefix(path_key))
+                )
+                categories = {} if streamed else None
+                removed, removed_bytes = _forget_deleted_path(result, stream=stream, categories=categories)
+                if streamed:
+                    if path_key not in stream.deleted_paths:
+                        stream.deleted_paths.add(path_key)
+                        stream.deleted_prefixes += (_dir_prefix(path_key),)
+                    if removed:
+                        stream.count_removed(result, removed, removed_bytes)
+                    stream.pending_deletions.append({
+                        "type": "deleted", "path": result, "scan_id": stream.store.scan_id,
+                        "is_folder": is_folder, "removed": removed, "removed_bytes": removed_bytes,
+                        "categories": categories,
+                    })
+                    response.headers["X-Scan-Delete-Streamed"] = "true"
+    except Exception:
+        log.exception("forgetting deleted path failed: %s", result)
+        removed = removed_bytes = 0
+    return _delete_response(True, err, removed, removed_bytes)
+
+
+@app.post("/api/trash")
+def trash_endpoint(body: dict, response: Response):
+    """Mueve un archivo/carpeta a la Papelera de reciclaje."""
+    from core import trash
+    return _delete_and_forget(body.get("path", ""), trash.send_to_recycle_bin, response)
 
 
 @app.post("/api/delete-permanent")
-def delete_permanent_endpoint(body: dict):
+def delete_permanent_endpoint(body: dict, response: Response):
     """Elimina un archivo/carpeta de forma permanente (sin papelera)."""
-    ok, result = _validate_file_path(body.get("path", ""))
-    if not ok:
-        return {"ok": False, "error": result}
-    from core.trash import delete_permanently
-    ok2, err = delete_permanently(result)
-    return {"ok": ok2, "error": err}
+    from core import trash
+    return _delete_and_forget(body.get("path", ""), trash.delete_permanently, response)
 
 
 # ── Disco ──────────────────────────────────────────────────────────────────────
@@ -636,6 +1268,70 @@ def get_disk_info(path: str = "C:/"):
 
 # ── Exportación ────────────────────────────────────────────────────────────────
 
+@app.get("/api/scans/{scan_id}/files")
+def scan_files(
+    scan_id: str,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=1000),
+    query: str = Query("", max_length=300),
+    category: str = Query("", max_length=100),
+    cache: Optional[bool] = None,
+    parent: str = Query("", max_length=1000),
+    min_size: int = Query(0, ge=0),
+    accessed_before: int = Query(0, ge=0),
+    sort: str = Query("size", pattern=r"^(name|size|mtime|atime|category|extension|path)$"),
+    order: str = Query("desc", pattern=r"^(asc|desc)$"),
+):
+    """Consulta paginada del índice completo del escaneo activo."""
+    store = current_scan_store
+    if not store or scan_id != current_scan_id:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado")
+    try:
+        return store.query(
+            offset=offset,
+            limit=limit,
+            query=query,
+            category=category,
+            cache=cache,
+            parent=parent,
+            min_size=min_size,
+            accessed_before=accessed_before,
+            sort=sort,
+            order=order,
+        )
+    except StoreClosedError:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado") from None
+
+
+@app.get("/api/scans/{scan_id}/timeline")
+def scan_timeline(
+    scan_id: str,
+    query: str = Query("", max_length=300),
+    category: str = Query("", max_length=100),
+    cache: Optional[bool] = None,
+    parent: str = Query("", max_length=1000),
+    min_size: int = Query(0, ge=0),
+    accessed_before: int = Query(0, ge=0),
+    now: Optional[int] = Query(None, ge=0),
+):
+    """Agrupa todo el índice (con los mismos filtros que /files) por antigüedad."""
+    store = current_scan_store
+    if not store or scan_id != current_scan_id:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado")
+    try:
+        return store.timeline(
+            now=int(time.time()) if now is None else now,
+            query=query,
+            category=category,
+            cache=cache,
+            parent=parent,
+            min_size=min_size,
+            accessed_before=accessed_before,
+        )
+    except StoreClosedError:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado") from None
+
+
 class ExportRequest(BaseModel):
     format: str  = Field("csv", pattern=r"^(csv|json|html)$")
     limit:  int  = Field(1000, ge=1, le=100000)
@@ -657,15 +1353,38 @@ def export_scan(req: ExportRequest):
     Solo incluye campos primitivos seguros.
     """
     import io, csv, html as _html
-    from datetime import datetime
+    from datetime import datetime, timezone
 
-    if last_scan_result is None or not last_scan_result.files:
+    if last_scan_result is None:
         return Response(status_code=204)
 
     def _get(f, key, default=""):
         return f[key] if isinstance(f, dict) else getattr(f, key, default)
 
-    files = sorted(last_scan_result.files, key=lambda f: _get(f, "size", 0), reverse=True)[:req.limit]
+    files = None
+    store = current_scan_store
+    if store is not None:
+        try:
+            indexed_file_count = store.count()
+            if indexed_file_count:
+                files = store.query(
+                    limit=req.limit,
+                    sort="size",
+                    order="desc",
+                )["files"]
+        except StoreClosedError:
+            files = None
+    if files is None:
+        with _scan_result_lock:
+            mem_files = list(last_scan_result.files)
+        files = sorted(
+            mem_files,
+            key=lambda f: _get(f, "size", 0),
+            reverse=True,
+        )[:req.limit]
+        indexed_file_count = len(mem_files)
+    if not files:
+        return Response(status_code=204)
     rows = [
         {
             "name":      _get(f, "name"),
@@ -682,7 +1401,8 @@ def export_scan(req: ExportRequest):
 
     if req.format == "json":
         body = json.dumps({"scan_root": last_scan_result.root_path,
-                           "exported_at": datetime.utcnow().isoformat(),
+                           # UTC sin sufijo de zona (mismo formato que utcnow()).
+                           "exported_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                            "total_files": len(rows),
                            "files": rows}, ensure_ascii=False)
         return Response(content=body, media_type="application/json",
@@ -697,8 +1417,9 @@ def export_scan(req: ExportRequest):
         cat_sorted = sorted(cat_totals.items(), key=lambda x: x[1], reverse=True)
 
         # ── Top carpetas ───────────────────────────────────────────────────────
-        top_folders = sorted(last_scan_result.folders.values(),
-                             key=lambda n: n.size, reverse=True)[:20]
+        with _scan_result_lock:
+            folder_nodes = list(last_scan_result.folders.values())
+        top_folders = sorted(folder_nodes, key=lambda n: n.size, reverse=True)[:20]
 
         now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
         root_esc = _html.escape(last_scan_result.root_path)
@@ -777,7 +1498,7 @@ def export_scan(req: ExportRequest):
 <h1>📊 Disk Analyzer Report</h1>
 <div class="meta">
   Ruta: <strong style="color:#c4b5fd">{root_esc}</strong> &nbsp;·&nbsp;
-  {len(last_scan_result.files):,} archivos &nbsp;·&nbsp;
+  {indexed_file_count:,} archivos &nbsp;·&nbsp;
   {_fmt_size_py(last_scan_result.total_bytes)} totales &nbsp;·&nbsp;
   Generado: {now_str}
 </div>
@@ -820,11 +1541,37 @@ def export_scan(req: ExportRequest):
 @app.get("/api/risks")
 def get_risks():
     """Analiza el último escaneo y devuelve alertas de riesgo proactivas."""
-    if last_scan_result is None or not last_scan_result.files:
+    scan = last_scan_result
+    if scan is None:
         return {"alerts": []}
     from core.risk_detector import detect_risks
-    alerts = detect_risks(last_scan_result)
-    return {"alerts": alerts}
+    # Copia superficial bajo el lock: un escaneo en curso puede estar
+    # modificando folders/duplicates mientras detect_risks los recorre.
+    with _scan_result_lock:
+        snapshot = ScanResult(
+            root_path=scan.root_path,
+            total_bytes=scan.total_bytes,
+            folders=dict(scan.folders),
+            files=list(scan.files),
+            duplicates=(
+                dict(scan.duplicates) if isinstance(scan.duplicates, dict)
+                else list(scan.duplicates or [])
+            ),
+            elapsed=scan.elapsed,
+            heavy_folders=list(scan.heavy_folders),
+        )
+    store = current_scan_store
+    try:
+        if store is not None and store.count():
+            # Las reglas de archivo se resuelven con consultas SQL acotadas sobre el
+            # índice completo; nunca se cargan todas las filas en memoria.
+            return {"alerts": detect_risks(snapshot, store=store)}
+    except StoreClosedError:
+        # Empezó otro escaneo entretanto: estas alertas ya no aplican.
+        return {"alerts": []}
+    if snapshot.files:
+        return {"alerts": detect_risks(snapshot)}
+    return {"alerts": []}
 
 
 # ── Limpiador de temporales ────────────────────────────────────────────────────

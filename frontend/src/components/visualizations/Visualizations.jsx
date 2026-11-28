@@ -1,9 +1,10 @@
 import React, { useState, useMemo, memo, useRef, useEffect } from "react";
-import { fmtSize, fmtNum } from "../../utils/helpers";
-import { CAT_COLORS } from "../../utils/constants";
-const NOW_MS = Date.now();
+import { fmtSize, fmtNum } from "../../utils/formatters";
+import { CAT_COLORS, TIMELINE_NOW_MS } from "../../utils/constants";
+const NOW_MS = TIMELINE_NOW_MS;
 function mtimeBucket(mtime) {
-  if (!mtime) return "Sin fecha";
+  // Coincide con el backend: mtime <= 0 (vacío, fechas anteriores a 1970 o Windows 1601) es "Sin fecha"
+  if (!mtime || mtime <= 0) return "Sin fecha";
   const diff = NOW_MS / 1000 - mtime;
   if (diff <  7 * 86400) return "Última semana";
   if (diff < 30 * 86400) return "Último mes";
@@ -131,8 +132,24 @@ const Treemap = memo(function Treemap({ folders, C, onSelect }) {
 });
 
 // ── Timeline ───────────────────────────────────────────────────────────────────
-const Timeline = memo(function Timeline({ files, C }) {
+// Acepta `buckets` precalculados por el backend (índice completo del escaneo) o,
+// si no se proporcionan, los calcula a partir de `files` (vista previa local).
+const NO_FILES = []; // valor por defecto estable (un `[]` por defecto cambiaría en cada render)
+const Timeline = memo(function Timeline({ files = NO_FILES, buckets: serverBuckets, totalBytes, loading = false, error = "", C }) {
+  const isServer = Array.isArray(serverBuckets);
   const buckets = useMemo(() => {
+    if (isServer) {
+      const total = totalBytes > 0
+        ? totalBytes
+        : serverBuckets.reduce((s, b) => s + (b.bytes || 0), 0);
+      return serverBuckets.map(b => ({
+        label: b.label,
+        count: b.count || 0,
+        bytes: b.bytes || 0,
+        files: Array.isArray(b.files) ? b.files : [],
+        pct: total > 0 ? (b.bytes || 0) / total * 100 : 0,
+      }));
+    }
     const map = {};
     for (const f of files) {
       const b = mtimeBucket(f.mtime);
@@ -141,15 +158,29 @@ const Timeline = memo(function Timeline({ files, C }) {
       map[b].bytes += f.size;
       if (map[b].files.length < 5) map[b].files.push(f);
     }
-    const totalBytes = Object.values(map).reduce((s, b) => s + b.bytes, 0);
+    const total = Object.values(map).reduce((s, b) => s + b.bytes, 0);
     return TIMELINE_ORDER
       .filter(k => map[k])
-      .map(k => ({ label: k, ...map[k], pct: totalBytes > 0 ? map[k].bytes / totalBytes * 100 : 0 }));
-  }, [files]);
+      .map(k => ({ label: k, ...map[k], pct: total > 0 ? map[k].bytes / total * 100 : 0 }));
+  }, [files, isServer, serverBuckets, totalBytes]);
+
+  if (error) return (
+    <div className="flex items-center justify-center h-full px-6">
+      <p className="text-xs text-center" style={{ color: C.red || C.textMuted }}>
+        No se pudo cargar la línea de tiempo: {error}
+      </p>
+    </div>
+  );
 
   if (!buckets.length) return (
     <div className="flex items-center justify-center h-full">
-      <p className="text-xs" style={{ color: C.textMuted }}>Escanea una carpeta para ver la línea de tiempo</p>
+      <p className="text-xs" style={{ color: C.textMuted }}>
+        {loading
+          ? "Calculando línea de tiempo…"
+          : isServer
+            ? "Ningún archivo coincide con los filtros actuales"
+            : "Escanea una carpeta para ver la línea de tiempo"}
+      </p>
     </div>
   );
 
@@ -161,6 +192,9 @@ const Timeline = memo(function Timeline({ files, C }) {
 
   return (
     <div className="h-full overflow-y-auto px-4 py-4 space-y-4">
+      {loading && (
+        <p className="text-[10px]" style={{ color: C.textMuted }}>Actualizando línea de tiempo…</p>
+      )}
       {buckets.map(b => {
         const clr = BUCKET_COLORS[b.label] || C.accentL;
         return (
@@ -266,4 +300,4 @@ const HorizontalBarChart = memo(function HorizontalBarChart({ folders, C, topN =
   );
 });
 
-export { mtimeBucket, squarify, Treemap, Timeline, HorizontalBarChart };
+export { Treemap, Timeline, HorizontalBarChart };

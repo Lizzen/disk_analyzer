@@ -55,12 +55,19 @@ const MermaidDiagram = memo(function MermaidDiagram({ code, C }) {
   useEffect(() => {
     ensureMermaid();
     const id = `mermaid-render-${++_mermaidCounter}`;
-    setError(null);
+    let cancelled = false;
     document.getElementById(id)?.remove();
     mermaid.render(id, code.trim()).then(({ svg: s }) => {
+      if (cancelled) return;
+      setError(null);
       setSvg(s);
       if (ref.current) ref.current.innerHTML = s;
-    }).catch(err => setError(String(err?.message || err)));
+    }).catch(err => {
+      if (!cancelled) setError(String(err?.message || err));
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [code]);
 
   const copyCode = () => {
@@ -407,14 +414,18 @@ const ChatMarkdown = memo(function ChatMarkdown({ text, C }) {
 });
 
 // ── TypingDots: animación de puntos "· · ·" ────────────────────────────────
+const TYPING_FRAMES = ["·", "· ·", "· · ·"];
+
 function TypingDots() {
-  const frames = ["·", "· ·", "· · ·"];
   const [frame, setFrame] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setFrame(f => (f + 1) % frames.length), 500);
+    const t = setInterval(
+      () => setFrame(value => (value + 1) % TYPING_FRAMES.length),
+      500,
+    );
     return () => clearInterval(t);
   }, []);
-  return <span className="font-mono text-sm tracking-widest">{frames[frame]}</span>;
+  return <span className="font-mono text-sm tracking-widest">{TYPING_FRAMES[frame]}</span>;
 }
 
 
@@ -468,4 +479,4 @@ const ChatActionBar = memo(function ChatActionBar({ text, C, onAttach, onOpenExp
     </div>
   );
 });
-export { MermaidLightbox, ensureMermaid, MermaidDiagram, CodeBlock, ChatMarkdown, TypingDots, ChatActionBar };
+export { MermaidLightbox, MermaidDiagram, CodeBlock, ChatMarkdown, TypingDots, ChatActionBar };

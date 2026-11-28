@@ -9,7 +9,7 @@ import time
 
 def _ensure_admin():
     """Re-lanza el proceso con permisos de administrador si no los tiene."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or os.environ.get("DISK_ANALYZER_SKIP_ADMIN") == "1":
         return
     import ctypes
     if ctypes.windll.shell32.IsUserAnAdmin():
@@ -55,24 +55,6 @@ def start_server():
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="critical", access_log=False)
 
 
-def _clear_webview_cache():
-    """Limpia el caché de WebView2 para forzar recarga de assets."""
-    import shutil
-    cache_dirs = []
-    local = os.environ.get("LOCALAPPDATA", "")
-    if local:
-        cache_dirs += [
-            os.path.join(local, "pywebview"),
-            os.path.join(local, "Microsoft", "Edge", "User Data", "Default", "Cache"),
-        ]
-    for d in cache_dirs:
-        if os.path.isdir(d):
-            try:
-                shutil.rmtree(d, ignore_errors=True)
-            except Exception:
-                pass
-
-
 def _base_dir() -> str:
     """Devuelve el directorio raíz del proyecto, tanto en modo normal como frozen (PyInstaller)."""
     if getattr(sys, "frozen", False):
@@ -82,8 +64,6 @@ def _base_dir() -> str:
 
 
 if __name__ == '__main__':
-    _clear_webview_cache()
-
     server_thread = threading.Thread(target=start_server, daemon=True)
     server_thread.start()
 
@@ -91,6 +71,10 @@ if __name__ == '__main__':
     if not _wait_port(8000, timeout=10.0):
         print("ERROR: FastAPI no arrancó en 10 segundos", file=sys.stderr)
         sys.exit(1)
+
+    if os.environ.get("DISK_ANALYZER_HEADLESS") == "1":
+        while True:
+            time.sleep(0.5)
 
     prod_path = os.path.join(_base_dir(), "frontend", "dist", "index.html")
     url = "http://127.0.0.1:8000" if os.path.exists(prod_path) else "http://localhost:5173"
@@ -103,5 +87,10 @@ if __name__ == '__main__':
         min_size=(800, 600)
     )
 
-    webview.start(debug=False)
+    storage_path = os.path.join(
+        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
+        "DiskAnalyzer",
+        "webview",
+    )
+    webview.start(debug=False, private_mode=True, storage_path=storage_path)
     sys.exit(0)

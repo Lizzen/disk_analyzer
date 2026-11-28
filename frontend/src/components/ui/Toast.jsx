@@ -1,16 +1,5 @@
-import React, { useState, useEffect, useCallback, memo } from "react";
-export let _toastId = 0;
-export function _nextToastId() { return ++_toastId; }
-const _toastListeners = new Set();
-function _emitToast(toast) { _toastListeners.forEach(fn => fn(toast)); }
-
-function useToast() {
-  return {
-    show: (msg, type = "info", duration = 3500) => {
-      _emitToast({ id: ++_toastId, msg, type, duration });
-    },
-  };
-}
+import React, { useState, useEffect } from "react";
+import { subscribeToToasts } from "./toastBus";
 
 const ToastContainer = React.memo(function ToastContainer({ C }) {
   const [toasts, setToasts] = useState([]);
@@ -20,8 +9,7 @@ const ToastContainer = React.memo(function ToastContainer({ C }) {
       setToasts(prev => [...prev.slice(-4), toast]);
       setTimeout(() => setToasts(prev => prev.filter(t => t.id !== toast.id)), toast.duration);
     };
-    _toastListeners.add(handler);
-    return () => _toastListeners.delete(handler);
+    return subscribeToToasts(handler);
   }, []);
 
   if (!toasts.length) return null;
@@ -52,4 +40,4 @@ const ToastContainer = React.memo(function ToastContainer({ C }) {
   );
 });
 
-export { _toastListeners, _emitToast, useToast, ToastContainer };
+export { ToastContainer };

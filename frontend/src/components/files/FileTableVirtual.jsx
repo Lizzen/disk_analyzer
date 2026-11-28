@@ -1,7 +1,7 @@
 import React, { memo, useRef, useEffect, useState, useMemo } from "react";
 import { Folder, FileText } from "lucide-react";
 import { CAT_ICONS, CAT_COLORS } from "../../utils/constants";
-import { fmtSize } from "../../utils/helpers";
+import { fmtSize } from "../../utils/formatters";
 
 // Fila virtualizada de la tabla de archivos (memoizada para evitar re-renders)
 const FileRow = memo(({ index, style, data }) => {

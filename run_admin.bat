@@ -1,8 +1,7 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal
 title Disk Analyzer
 
-:: ─── Verificar privilegios de administrador ──────────────────────────────────
 net session >nul 2>&1
 if not %errorLevel% == 0 (
     powershell -Command "Start-Process '%~f0' -Verb RunAs"
@@ -11,44 +10,54 @@ if not %errorLevel% == 0 (
 
 cd /d "%~dp0"
 
-:: ─── Verificar Python ────────────────────────────────────────────────────────
-where pythonw >nul 2>&1
-if %errorLevel% neq 0 (
-    echo.
-    echo  ERROR: Python no encontrado en PATH.
-    echo  Instala Python 3.11 desde https://python.org
-    pause & exit /b 1
+where python >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Python no encontrado en PATH.
+    pause
+    exit /b 1
 )
 
-:: ─── Verificar dependencias Python ───────────────────────────────────────────
-python -c "import fastapi, uvicorn, webview" >nul 2>&1
-if %errorLevel% neq 0 (
+if not exist ".venv\Scripts\python.exe" (
+    echo Creando entorno virtual...
+    python -m venv .venv
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
+)
+
+".venv\Scripts\python.exe" -c "import fastapi, uvicorn, webview" >nul 2>&1
+if errorlevel 1 (
     echo Instalando dependencias Python...
-    python -m pip install -r requirements.txt
-    if %errorLevel% neq 0 (
-        echo  ERROR: No se pudieron instalar las dependencias.
-        pause & exit /b 1
+    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+    if errorlevel 1 (
+        pause
+        exit /b 1
     )
 )
 
-:: ─── Verificar/compilar frontend ─────────────────────────────────────────────
 if not exist "frontend\dist\index.html" (
-    echo Compilando frontend...
     where npm >nul 2>&1
-    if %errorLevel% neq 0 (
-        echo  AVISO: npm no encontrado. El frontend no se puede compilar.
-        echo  Instala Node.js desde https://nodejs.org
-        pause & exit /b 1
+    if errorlevel 1 (
+        echo ERROR: npm no encontrado.
+        pause
+        exit /b 1
     )
-    if not exist "frontend\node_modules\" (
-        cd frontend && npm install && cd ..
+    pushd frontend
+    call npm ci
+    if errorlevel 1 (
+        popd
+        pause
+        exit /b 1
     )
-    cd frontend && npm run build && cd ..
-    if %errorLevel% neq 0 (
-        echo  ERROR: Fallo la compilacion del frontend.
-        pause & exit /b 1
+    call npm run build
+    if errorlevel 1 (
+        popd
+        pause
+        exit /b 1
     )
+    popd
 )
 
-:: ─── Lanzar aplicacion ───────────────────────────────────────────────────────
-start "" pythonw app_web.py
+start "" ".venv\Scripts\pythonw.exe" app_web.py
+exit /b 0

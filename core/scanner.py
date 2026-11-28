@@ -29,8 +29,6 @@ IGNORAR_CARPETAS: frozenset = frozenset({
     "Windows", "System Volume Information", "$Recycle.Bin",
     "Recovery", "PerfLogs", "MSOCache", "WpSystem",
     "WindowsApps", "WinSxS",
-    # Carpetas de dependencias de desarrollo (enormes, no útiles de escanear individualmente)
-    "node_modules", ".git", "__pycache__", ".venv", "venv", ".env",
 })
 
 # Carpetas que el usuario puede añadir manualmente para excluir del escaneo
@@ -95,14 +93,6 @@ CACHE_FOLDER_NAMES: frozenset = frozenset({
     ".next", ".nuxt", "venv", ".venv", "env",
 })
 
-# Carpetas que se ignoran en el escaneo profundo pero cuyo tamaño total se reporta
-HEAVY_KNOWN_DIRS: frozenset = frozenset({
-    "node_modules", "__pycache__", ".git",
-    "venv", ".venv", "env",
-    "ShaderCache",        # Steam/GPU shader cache
-    "shadercache",        # variante minúscula
-})
-
 DUP_MIN_SIZE    = 1024 * 1024    # 1 MB — mínimo para candidato a duplicado
 DUP_MAX_GROUPS  = 20_000         # máximo de grupos de duplicados por hilo (evita RAM ilimitada)
 BATCH_SIZE      = 500            # archivos por lote antes de poner en queue
@@ -132,17 +122,20 @@ class DiskScanner:
     """
 
     def __init__(self, msg_queue: queue.Queue, cancel_event: threading.Event,
-                 max_workers: int = 0):
+                 max_workers: int = 0, scan_id: str = ""):
         self._q = msg_queue
         self._cancel = cancel_event
+        self._scan_id = scan_id
         # 0 → auto: usa CPU count * 2, mínimo 8, máximo 32
         cpu = os.cpu_count() or 4
         self._max_workers = max_workers or min(max(cpu * 2, 8), 32)
         self._lock = threading.Lock()
         self._bytes_total = 0
+        self._files_total = 0
         self._done_count = 0
         self._total_top = 0   # total de carpetas top-level (para % progreso)
         self._error_count = 0  # carpetas/archivos con error de acceso
+        self._excluded_count = 0
         # Cada hilo acumula duplicados localmente; se fusionan al final con un solo lock
         self._local_dups: list[dict] = []
 
@@ -157,7 +150,17 @@ class DiskScanner:
         self._total_top = total_top
         log.info("SCAN top-level folders=%d", total_top)
 
-        self._q.put({"type": "start", "root": root_path, "n_top": total_top})
+        self._q.put({
+            "type": "start",
+            "root": root_path,
+            "n_top": total_top,
+            "scan_id": self._scan_id,
+            "scan_mode": "full",
+        })
+
+        # Los archivos situados directamente en la raíz no pertenecen a ninguna
+        # carpeta top-level y deben indexarse explícitamente.
+        self._scan_root_files(root_path)
 
         with ThreadPoolExecutor(max_workers=self._max_workers) as ex:
             futures = {
@@ -198,9 +201,15 @@ class DiskScanner:
         self._q.put({
             "type": "done",
             "total_bytes": self._bytes_total,
+            "bytes_scanned": self._bytes_total,
+            "files_scanned": self._files_total,
             "elapsed": elapsed,
             "duplicates": real_dups,
             "errors": self._error_count,
+            "error_count": self._error_count,
+            "excluded_count": self._excluded_count,
+            "scan_id": self._scan_id,
+            "scan_mode": "full",
         })
 
     # ── privado ────────────────────────────────────────────────────────────────
@@ -212,19 +221,9 @@ class DiskScanner:
                 for e in it:
                     try:
                         if _should_ignore(e.name):
-                            # Si es una carpeta pesada conocida, calcular su tamaño y emitir heavy_folder
-                            if e.is_dir(follow_symlinks=False) and e.name in HEAVY_KNOWN_DIRS:
-                                size = self._quick_dir_size(e.path)
-                                self._q.put({
-                                    "type":  "heavy_folder",
-                                    "path":  e.path,
-                                    "name":  e.name,
-                                    "parent": root_path,
-                                    "size":  size,
-                                })
-                                log.debug("HEAVY_FOLDER  path=%s  size=%d", e.path, size)
-                            else:
-                                log.debug("IGNORE  folder=%s", e.path)
+                            if e.is_dir(follow_symlinks=False):
+                                self._excluded_count += 1
+                            log.debug("IGNORE protected folder=%s", e.path)
                             continue
                         if e.is_dir(follow_symlinks=False):
                             result.append(e.path)
@@ -235,25 +234,58 @@ class DiskScanner:
             self._q.put({"type": "error", "path": root_path, "msg": str(exc)})
         return result
 
-    def _quick_dir_size(self, path: str, max_depth: int = 6) -> int:
-        """Calcula el tamaño total de un directorio de forma rápida (sin indexar archivos)."""
-        total = 0
-        stack = [(path, 0)]
-        while stack:
-            dirpath, depth = stack.pop()
-            try:
-                with os.scandir(dirpath) as it:
-                    for e in it:
-                        try:
-                            if e.is_file(follow_symlinks=False):
-                                total += e.stat(follow_symlinks=False).st_size
-                            elif e.is_dir(follow_symlinks=False) and depth < max_depth:
-                                stack.append((e.path, depth + 1))
-                        except OSError:
-                            pass
-            except OSError:
-                pass
-        return total
+    def _scan_root_files(self, root_path: str) -> None:
+        """Indexa los archivos directos de la raíz sin recorrer sus subcarpetas."""
+        batch: list[dict] = []
+        local_dups: dict = defaultdict(list)
+        total_size = 0
+        total_files = 0
+        root_is_cache = os.path.basename(os.path.normpath(root_path)).lower() in CACHE_FOLDER_NAMES
+        try:
+            with os.scandir(root_path) as it:
+                for entry in it:
+                    if self._cancel.is_set():
+                        return
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        size = st.st_size
+                        name = entry.name
+                        dot = name.rfind(".")
+                        ext = name[dot:].lower() if dot > 0 else ""
+                        batch.append({
+                            "path": entry.path,
+                            "name": name,
+                            "size": size,
+                            "category": _ext_categoria(ext),
+                            "extension": ext,
+                            "is_cache": root_is_cache,
+                            "parent_dir": root_path,
+                            "mtime": int(st.st_mtime),
+                            "atime": int(st.st_atime),
+                        })
+                        total_size += size
+                        total_files += 1
+                        if size > DUP_MIN_SIZE and len(local_dups) < DUP_MAX_GROUPS:
+                            local_dups[(name.lower(), size)].append(entry.path)
+                        if len(batch) >= BATCH_SIZE:
+                            self._q.put({"type": "file_batch", "entries": batch})
+                            batch = []
+                    except (PermissionError, OSError) as exc:
+                        self._error_count += 1
+                        self._q.put({"type": "error", "path": entry.path, "msg": str(exc)})
+        except (PermissionError, OSError):
+            # _top_folders ya ha emitido el error de la raíz.
+            return
+
+        if batch:
+            self._q.put({"type": "file_batch", "entries": batch})
+        with self._lock:
+            if local_dups:
+                self._local_dups.append(dict(local_dups))
+            self._bytes_total += total_size
+            self._files_total += total_files
 
     def _scan_folder(self, folder_path: str, root_path: str):
         """
@@ -271,6 +303,7 @@ class DiskScanner:
         folder_size = 0
         folder_files = 0
         files_since_progress = 0   # contador para emitir progreso intermedio
+        dir_stats: dict[str, list] = {}
 
         # Pila de (dirpath, parent_path, is_cache) para DFS iterativo sin recursión Python
         # is_cache se propaga hacia abajo: si un ancestro es carpeta cache, todo lo de dentro también
@@ -296,15 +329,8 @@ class DiskScanner:
                         try:
                             if entry.is_dir(follow_symlinks=False):
                                 if _should_ignore(entry.name):
-                                    if entry.name in HEAVY_KNOWN_DIRS:
-                                        size = self._quick_dir_size(entry.path)
-                                        self._q.put({
-                                            "type":   "heavy_folder",
-                                            "path":   entry.path,
-                                            "name":   entry.name,
-                                            "parent": dirpath,
-                                            "size":   size,
-                                        })
+                                    with self._lock:
+                                        self._excluded_count += 1
                                     continue
                                 child_is_cache = dir_is_cache or entry.name.lower() in CACHE_FOLDER_NAMES
                                 stack.append((entry.path, dirpath, child_is_cache))
@@ -375,20 +401,37 @@ class DiskScanner:
             if batch:
                 self._q.put({"type": "file_batch", "entries": batch})
 
-            # Emitir carpeta (no la top-level aún)
-            if dirpath != folder_path:
-                self._q.put({
-                    "type": "folder",
-                    "path": dirpath,
-                    "parent": parent_path,
-                    "size": dir_size,
-                    "file_count": dir_file_count,
-                })
+            dir_stats[dirpath] = [dir_size, dir_file_count, parent_path]
+
+        # Propagar los totales de cada subcarpeta hacia sus ancestros. Así cada
+        # evento de carpeta representa su tamaño recursivo real, no solo los
+        # archivos situados directamente dentro de ella.
+        for path in sorted(
+            dir_stats,
+            key=lambda value: value.count(os.sep),
+            reverse=True,
+        ):
+            size, file_count, parent_path = dir_stats[path]
+            if parent_path in dir_stats:
+                dir_stats[parent_path][0] += size
+                dir_stats[parent_path][1] += file_count
+
+        for path, (size, file_count, parent_path) in dir_stats.items():
+            if path == folder_path:
+                continue
+            self._q.put({
+                "type": "folder",
+                "path": path,
+                "parent": parent_path,
+                "size": size,
+                "file_count": file_count,
+            })
 
         # Guardar duplicados locales
         with self._lock:
             self._local_dups.append(dict(local_dups))
             self._bytes_total += folder_size
+            self._files_total += folder_files
             self._done_count  += 1
             done = self._done_count
 
