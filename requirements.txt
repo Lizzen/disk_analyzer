@@ -15,6 +15,9 @@ httpx==0.28.1
 # Almacenamiento seguro de credenciales (Administrador de Credenciales de Windows)
 keyring==25.7.0
 
+# Interfaz nativa de escritorio (desktop/, run_desktop.py)
+PySide6-Essentials==6.10.3
+
 # Windows-only (comentar si se instala en otro OS)
 pywebview>=4.0
 pywin32>=308

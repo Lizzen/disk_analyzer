@@ -73,6 +73,58 @@ def test_scan_store_filters_sorts_and_pages(tmp_path):
         store.close(delete=True)
 
 
+def test_scan_store_aggregate_totals(tmp_path):
+    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path)
+    try:
+        assert store.aggregate() == {
+            "files": 0, "bytes": 0, "cache_files": 0, "cache_bytes": 0, "categories": {},
+        }
+        store.add_files(_entries())
+        agg = store.aggregate()
+        assert agg["files"] == 3
+        assert agg["bytes"] == 600
+        assert agg["cache_files"] == 1
+        assert agg["cache_bytes"] == 200
+        assert agg["categories"] == {
+            "Videos": {"files": 1, "bytes": 300},
+            "Otros": {"files": 1, "bytes": 200},
+            "Documentos": {"files": 1, "bytes": 100},
+        }
+
+        store.remove_path(r"C:\data\node_modules")
+        agg = store.aggregate()
+        assert agg["bytes"] == 400
+        assert agg["cache_bytes"] == 0
+        assert "Otros" not in agg["categories"]
+    finally:
+        store.close(delete=True)
+
+
+def _index_names(store):
+    with store._reader() as conn:  # noqa: SLF001 - inspección del esquema en el test
+        rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'").fetchall()
+    return {row["name"] for row in rows}
+
+
+def test_scan_store_bulk_defers_indexes_until_finish(tmp_path):
+    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path, bulk=True)
+    try:
+        assert store.bulk is True
+        assert _index_names(store) == set()
+        store.add_files(_entries())
+        # Sin índices secundarios las consultas siguen funcionando
+        assert [f["name"] for f in store.query(sort="size")["files"]] == [
+            "video.mp4", "cache.bin", "readme.txt",
+        ]
+        store.finish_bulk()
+        store.finish_bulk()  # idempotente
+        assert store.bulk is False
+        assert "idx_files_size" in _index_names(store)
+        assert store.aggregate()["bytes"] == 600
+    finally:
+        store.close(delete=True)
+
+
 def test_health_endpoint():
     response = TestClient(api.app).get("/api/health")
     assert response.status_code == 200

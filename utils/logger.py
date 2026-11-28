@@ -25,8 +25,13 @@ LOGS_DIR.mkdir(exist_ok=True)
 
 # ── Configuración del logger ──────────────────────────────────────────────────
 
+_DEBUG = os.environ.get("DKA_DEBUG") == "1"
+
 _logger = logging.getLogger("dka")
-_logger.setLevel(logging.DEBUG)               # captura todo; los handlers filtran
+# Sin DKA_DEBUG=1 los mensajes DEBUG se descartan en la propia llamada: el
+# escáner emite uno por carpeta (cientos de miles por análisis) y escribirlos
+# en disco ralentizaba el escaneo y forzaba rotaciones continuas del log.
+_logger.setLevel(logging.DEBUG if _DEBUG else logging.INFO)
 _initialized = False
 _lock = threading.Lock()
 
@@ -54,7 +59,7 @@ def _init():
         _logger.addHandler(fh)
 
         # ── Handler de consola (solo si DKA_DEBUG=1) ───────────────────
-        if os.environ.get("DKA_DEBUG") == "1":
+        if _DEBUG:
             sh = logging.StreamHandler(sys.stdout)
             sh.setLevel(logging.DEBUG)
             sh.setFormatter(logging.Formatter(
@@ -82,7 +87,8 @@ def error(msg: str, *args):
     _logger.error(msg, *args)
 
 def enable_debug():
-    """Activa salida por consola en tiempo de ejecución."""
+    """Activa los mensajes DEBUG y su salida por consola en tiempo de ejecución."""
+    _logger.setLevel(logging.DEBUG)
     if not any(isinstance(h, logging.StreamHandler) and h.stream is sys.stdout
                for h in _logger.handlers):
         sh = logging.StreamHandler(sys.stdout)
