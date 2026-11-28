@@ -159,16 +159,27 @@ def _remove_file(path: str) -> bool:
         return False
 
 
+def _own_runtime_dirs() -> set[str]:
+    """Carpeta donde se ha descomprimido este programa, si es un .exe de un solo
+    archivo (%TEMP%\\_MEIxxxx). Vaciarla mientras se usa rompería la app."""
+    import sys
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    return {_same_dir_key(meipass)} if meipass else set()
+
+
 def clean_dir_contents(root: str) -> dict:
     """Vacía `root` archivo a archivo; lo que esté en uso se deja y se sigue.
 
     A diferencia de shutil.rmtree, un archivo bloqueado no detiene el resto.
-    La carpeta `root` se conserva. Devuelve::
+    La carpeta `root` se conserva, y nunca se entra en la carpeta de la propia
+    app en ejecución. Devuelve::
 
         {"freed": bytes, "deleted": [(ruta, bytes), ...], "failed": n}
     """
     deleted: list[tuple[str, int]] = []
     failed = 0
+    keep = _own_runtime_dirs()
 
     def walk(path: str) -> None:
         nonlocal failed
@@ -193,6 +204,8 @@ def clean_dir_contents(root: str) -> dict:
                 failed += 1
                 continue
             if is_dir:
+                if keep and _same_dir_key(entry.path) in keep:
+                    continue   # la app que se está ejecutando
                 walk(entry.path)
                 try:
                     os.rmdir(entry.path)
@@ -213,8 +226,12 @@ def clean_dir_contents(root: str) -> dict:
 
 
 def measure_dir(root: str) -> tuple[int, int]:
-    """(bytes, archivos) de todo lo que hay bajo `root`, sin seguir enlaces."""
+    """(bytes, archivos) de todo lo que hay bajo `root`, sin seguir enlaces.
+
+    No cuenta la carpeta de la propia app en ejecución: no se va a borrar.
+    """
     total = files = 0
+    keep = _own_runtime_dirs()
     stack = [root]
     while stack:
         path = stack.pop()
@@ -227,7 +244,8 @@ def measure_dir(root: str) -> tuple[int, int]:
                 if _is_link(entry):
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    stack.append(entry.path)
+                    if not (keep and _same_dir_key(entry.path) in keep):
+                        stack.append(entry.path)
                 else:
                     total += entry.stat(follow_symlinks=False).st_size
                     files += 1

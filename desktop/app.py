@@ -132,6 +132,8 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
     DKA_COLLAPSE=rail,side   pliega esos paneles sin guardarlo
     DKA_FAKE_CHAT=pregunta   abre el chat y pregunta con un proveedor falso (sin red)
     DKA_FAKE_CHAT_EDIT=1     además pone esa pregunta en modo edición
+    DKA_CHECK_PROVIDERS=out  importa los proveedores de IA, escribe el resultado y cierra
+                             (comprueba que el ejecutable no ha perdido dependencias)
     DKA_FILE_MENU=<ms>       abre el menú contextual del archivo actual tras <ms>
                              (con DKA_SCREENSHOT guarda también <out>_menu.png)
     DKA_SCREENSHOT=out.png   guarda una captura y cierra
@@ -142,6 +144,28 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
 
     env = os.environ
     root = engine.rootObjects()[0]
+    if env.get("DKA_CHECK_PROVIDERS"):
+        import json
+
+        from chatbot.providers.registry import PROVIDER_IDS, create_provider
+
+        report = {}
+        for pid in PROVIDER_IDS:
+            try:
+                create_provider(pid).is_available()
+                report[pid] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                report[pid] = f"{type(exc).__name__}: {exc}"
+        for mod in ("google.genai", "anthropic", "groq", "keyring", "psutil", "win32com.shell"):
+            try:
+                __import__(mod)
+                report[mod] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                report[mod] = f"{type(exc).__name__}: {exc}"
+        with open(env["DKA_CHECK_PROVIDERS"], "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False, indent=1)
+        QTimer.singleShot(0, app.quit)
+        return
     if env.get("DKA_THEME"):
         theme._id = env["DKA_THEME"]  # noqa: SLF001 - solo desarrollo, sin persistir
         theme.changed.emit()

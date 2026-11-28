@@ -2,7 +2,13 @@
 # Ejecutable de la interfaz nativa (PySide6 + QML).
 # Genera dist/DiskAnalyzer-Desktop/DiskAnalyzer.exe (carpeta: arranque rápido).
 
+import os
+import runpy
+
 from PyInstaller.utils.hooks import collect_submodules
+
+# Quita estilos, módulos y paquetes que la app no usa (ver el archivo)
+TRIM = runpy.run_path(os.path.join(SPECPATH, "scripts", "pyinstaller_trim.py"))
 
 a = Analysis(
     ["run_desktop.py"],
@@ -24,11 +30,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # La versión nativa no usa el servidor web ni la interfaz tkinter antigua.
-    excludes=["fastapi", "starlette", "uvicorn", "webview", "tkinter", "pytest"],
+    # Ni el servidor web, ni tkinter, ni dependencias opcionales pesadas
+    excludes=TRIM["EXCLUDE_MODULES"],
     noarchive=False,
     optimize=0,
 )
+a.binaries = TRIM["trim"](a.binaries)
+a.datas = TRIM["trim"](a.datas)
 pyz = PYZ(a.pure)
 
 exe = EXE(
