@@ -16,6 +16,7 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer  # noqa: E402
 
 from core.scan_store import ScanStore  # noqa: E402
 from desktop import scan_controller  # noqa: E402
+from tests.paths import IS_WINDOWS, P
 
 
 @pytest.fixture(scope="module")
@@ -103,18 +104,18 @@ def test_verify_duplicate_survives_list_rebuild(ctl, tmp_path, monkeypatch):
 
 def test_forget_many_builds_children_once_and_matches_forget():
     def build():
-        idx = FolderIndex("C:\\")
-        idx.add(r"C:\Temp", "C:\\", 5000, 5000)
+        idx = FolderIndex(P("C:\\"))
+        idx.add(P(r"C:\Temp"), P("C:\\"), 5000, 5000)
         for i in range(50):
-            idx.add(rf"C:\Temp\d{i}", r"C:\Temp", 100, 100)
+            idx.add(P(rf"C:\Temp\d{i}"), P(r"C:\Temp"), 100, 100)
         return idx
 
-    items = [(rf"C:\Temp\d{i % 50}\f{i}.tmp", 1, 1) for i in range(5000)]
+    items = [(P(rf"C:\Temp\d{i % 50}\f{i}.tmp"), 1, 1) for i in range(5000)]
     one_by_one, batched = build(), build()
     for item in items[:200]:
         one_by_one.forget(*item)
     batched.forget_many(items[:200])
-    assert one_by_one.get(r"C:\Temp") == batched.get(r"C:\Temp")
+    assert one_by_one.get(P(r"C:\Temp")) == batched.get(P(r"C:\Temp"))
 
     calls = 0
     original = FolderIndex._build_children
@@ -131,29 +132,29 @@ def test_forget_many_builds_children_once_and_matches_forget():
     finally:
         FolderIndex._build_children = original
     assert calls == 1
-    assert idx.get(r"C:\Temp")["size"] == 0
+    assert idx.get(P(r"C:\Temp"))["size"] == 0
 
 
 def test_after_removal_filters_duplicates_inside_removed_folder(ctl):
     ctl._duplicates = {                                                          # noqa: SLF001
-        ("a.iso", 10): [r"C:\keep\a.iso", r"C:\gone\sub\a.iso", r"C:\other\a.iso"],
-        ("b.iso", 10): [r"C:\gone\b.iso", r"C:\keep\b.iso"],
+        ("a.iso", 10): [P(r"C:\keep\a.iso"), P(r"C:\gone\sub\a.iso"), P(r"C:\other\a.iso")],
+        ("b.iso", 10): [P(r"C:\gone\b.iso"), P(r"C:\keep\b.iso")],
     }
-    ctl._after_removal([(r"C:\Gone", 30, 2)])                                    # noqa: SLF001
-    assert ctl._duplicates == {("a.iso", 10): [r"C:\keep\a.iso", r"C:\other\a.iso"]}  # noqa: SLF001
+    ctl._after_removal([(r"C:\Gone" if IS_WINDOWS else P(r"C:\gone"), 30, 2)])                                    # noqa: SLF001
+    assert ctl._duplicates == {("a.iso", 10): [P(r"C:\keep\a.iso"), P(r"C:\other\a.iso")]}  # noqa: SLF001
 
 
 # ── 4. la raíz del análisis cuenta sus archivos sueltos ──
 
 def test_root_total_includes_loose_root_files():
-    idx = FolderIndex("C:\\")
-    idx.add(r"C:\Users", "C:\\", 1000, 10)
+    idx = FolderIndex(P("C:\\"))
+    idx.add(P(r"C:\Users"), P("C:\\"), 1000, 10)
     idx.add_root_files(20_000, 2)                  # pagefile.sys, hiberfil.sys
-    assert idx.total("C:\\") == (21_000.0, 12)
-    idx.forget(r"C:\pagefile.sys", 15_000, 1)      # borrar un archivo de la raíz
-    assert idx.total("C:\\") == (6_000.0, 11)
-    idx.forget(r"C:\Users", 1000, 10)              # borrar una carpeta de la raíz
-    assert idx.total("C:\\") == (5_000.0, 1)
+    assert idx.total(P("C:\\")) == (21_000.0, 12)
+    idx.forget(P(r"C:\pagefile.sys"), 15_000, 1)      # borrar un archivo de la raíz
+    assert idx.total(P("C:\\")) == (6_000.0, 11)
+    idx.forget(P(r"C:\Users"), 1000, 10)              # borrar una carpeta de la raíz
+    assert idx.total(P("C:\\")) == (5_000.0, 1)
 
 
 def test_consumer_counts_root_files_in_folder_info(ctl, tmp_path):
@@ -252,9 +253,9 @@ def test_context_uses_real_counts_and_categories():
     from chatbot.context_builder import build_context
 
     scan = ScanResult(
-        root_path="C:\\", total_bytes=1000,
-        folders={r"C:\big": FolderNode(path=r"C:\big", name="big", size=900, file_count=5)},
-        files=[{"path": r"C:\big\a.mp4", "name": "a.mp4", "size": 900, "category": "Videos",
+        root_path=P("C:\\"), total_bytes=1000,
+        folders={P(r"C:\big"): FolderNode(path=P(r"C:\big"), name="big", size=900, file_count=5)},
+        files=[{"path": P(r"C:\big\a.mp4"), "name": "a.mp4", "size": 900, "category": "Videos",
                 "extension": ".mp4", "is_cache": False}],
         categories={"Videos": 900, "Documentos": 100},
         file_count=1_200_000, folder_count=80_000,

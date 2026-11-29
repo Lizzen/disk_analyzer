@@ -15,6 +15,8 @@ Optimizaciones v2:
 import hashlib
 import os
 import queue
+import stat as _stat
+import sys
 import threading
 import time as _time
 from collections import defaultdict
@@ -46,8 +48,27 @@ def remove_ignore(name: str):
     """Elimina una carpeta de la lista de ignoradas por el usuario."""
     _user_ignore.discard(name)
 
+_IS_LINUX = sys.platform.startswith("linux")
+# Linux: carpeta de recuperación de ext4 (solo root) y papeleras de cada disco
+# (.Trash-1000), el equivalente de $Recycle.Bin.
+_LINUX_IGNORE: frozenset = frozenset({"lost+found"})
+
+
 def _should_ignore(name: str) -> bool:
+    if _IS_LINUX and (name in _LINUX_IGNORE or name.startswith(".Trash-")):
+        return True
     return name in IGNORAR_CARPETAS or name in _user_ignore or name.startswith("$")
+
+
+def _linux_skip_paths(root_path: str) -> set[str]:
+    """Rutas en las que no se entra al analizar en Linux: otros discos montados,
+    sistemas de archivos virtuales y la papelera del usuario."""
+    from core.linux.drives import skipped_mounts
+
+    skip = skipped_mounts(root_path)
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    skip.add(os.path.join(data_home, "Trash"))
+    return skip
 
 CATEGORIAS_EXT = {
     "Temporales/Cache": {
@@ -138,12 +159,17 @@ class DiskScanner:
         self._excluded_count = 0
         # Cada hilo acumula duplicados localmente; se fusionan al final con un solo lock
         self._local_dups: list[dict] = []
+        # Solo Linux: rutas a no recorrer e inodos con varios enlaces duros ya contados
+        self._skip_paths: set[str] = set()
+        self._inodes: set[tuple[int, int]] = set()
 
     # ── público ────────────────────────────────────────────────────────────────
 
     def scan(self, root_path: str):
         t0 = _time.perf_counter()
         log.info("SCAN START  root=%s  workers=%d", root_path, self._max_workers)
+        if _IS_LINUX:
+            self._skip_paths = _linux_skip_paths(root_path)
 
         top_folders = self._top_folders(root_path)
         total_top = len(top_folders)
@@ -214,13 +240,26 @@ class DiskScanner:
 
     # ── privado ────────────────────────────────────────────────────────────────
 
+    def _linux_skip_file(self, st) -> bool:
+        """Linux: no se cuentan enlaces simbólicos ni archivos especiales (sockets,
+        FIFO, dispositivos), y un archivo con varios enlaces duros solo una vez."""
+        if not _stat.S_ISREG(st.st_mode):
+            return True
+        if st.st_nlink > 1:
+            key = (st.st_dev, st.st_ino)
+            with self._lock:
+                if key in self._inodes:
+                    return True
+                self._inodes.add(key)
+        return False
+
     def _top_folders(self, root_path: str) -> list[str]:
         result: list[str] = []
         try:
             with os.scandir(root_path) as it:
                 for e in it:
                     try:
-                        if _should_ignore(e.name):
+                        if _should_ignore(e.name) or (self._skip_paths and e.path in self._skip_paths):
                             if e.is_dir(follow_symlinks=False):
                                 self._excluded_count += 1
                             log.debug("IGNORE protected folder=%s", e.path)
@@ -250,6 +289,8 @@ class DiskScanner:
                         if entry.is_dir(follow_symlinks=False):
                             continue
                         st = entry.stat(follow_symlinks=False)
+                        if _IS_LINUX and self._linux_skip_file(st):
+                            continue
                         size = st.st_size
                         name = entry.name
                         dot = name.rfind(".")
@@ -328,7 +369,7 @@ class DiskScanner:
                             return
                         try:
                             if entry.is_dir(follow_symlinks=False):
-                                if _should_ignore(entry.name):
+                                if _should_ignore(entry.name) or (self._skip_paths and entry.path in self._skip_paths):
                                     with self._lock:
                                         self._excluded_count += 1
                                     continue
@@ -337,6 +378,8 @@ class DiskScanner:
                             else:
                                 # Usar stat en caché del DirEntry (ya disponible en NTFS)
                                 st = entry.stat(follow_symlinks=False)
+                                if _IS_LINUX and self._linux_skip_file(st):
+                                    continue
                                 s = st.st_size
                                 name = entry.name
 

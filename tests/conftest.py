@@ -30,15 +30,17 @@ os.environ["DISK_ANALYZER_LOG_DIR"] = _TEST_LOG_DIR
 # al importarse: que lo haga contra un APPDATA temporal, no el real. Solo
 # durante la importación (core.trash usa APPDATA para sus rutas protegidas).
 _IMPORT_APPDATA = tempfile.mkdtemp(prefix="dka-tests-appdata-")
-_real_appdata = os.environ.get("APPDATA")
-os.environ["APPDATA"] = _IMPORT_APPDATA
+# En Linux la carpeta sale de XDG_CONFIG_HOME en lugar de APPDATA.
+_real_env = {var: os.environ.get(var) for var in ("APPDATA", "XDG_CONFIG_HOME")}
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = _IMPORT_APPDATA
 try:
     import chatbot.config as _cfg  # noqa: E402
 finally:
-    if _real_appdata is None:
-        os.environ.pop("APPDATA", None)
-    else:
-        os.environ["APPDATA"] = _real_appdata
+    for _var, _value in _real_env.items():
+        if _value is None:
+            os.environ.pop(_var, None)
+        else:
+            os.environ[_var] = _value
 
 import core.scan_store as _scan_store  # noqa: E402
 

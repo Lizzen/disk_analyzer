@@ -7,6 +7,7 @@ Rectangle {
     id: bar
     required property var window
     property string drive: ""
+    property string driveLabel: ""   // "C:" en Windows; "/", "/home"... en Linux
     signal driveClicked(string root)
     signal scanClicked()
     readonly property var th: Theme.t
@@ -98,7 +99,7 @@ Rectangle {
             Layout.leftMargin: 10
             compact: true
             icon: bar.scanning ? L.ICON.stop : L.ICON.refresh
-            text: bar.scanning ? "Detener" : (Scan.info.hasResult && Scan.info.root === bar.drive ? "Volver a analizar" : "Analizar " + bar.drive.replace("\\", ""))
+            text: bar.scanning ? "Detener" : (Scan.info.hasResult && Scan.info.root === bar.drive ? "Volver a analizar" : "Analizar " + bar.driveLabel)
             onClicked: bar.scanClicked()
         }
 

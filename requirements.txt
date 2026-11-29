@@ -12,15 +12,19 @@ psutil==6.1.1
 httpx==0.28.1
 # Ollama y LM Studio se integran mediante HTTP; no requieren SDK adicional.
 
-# Almacenamiento seguro de credenciales (Administrador de Credenciales de Windows)
+# Almacenamiento seguro de credenciales (Administrador de Credenciales de Windows;
+# en Linux, el llavero del escritorio vía Secret Service)
 keyring==25.7.0
 
 # Interfaz nativa de escritorio (desktop/, run_desktop.py)
 PySide6-Essentials==6.10.3
 
-# Windows-only (comentar si se instala en otro OS)
-pywebview>=4.0
-pywin32>=308
+# Solo Windows (pip las omite en Linux)
+pywebview>=4.0; sys_platform == "win32"
+pywin32>=308; sys_platform == "win32"
+
+# Solo Linux: papelera del escritorio (especificación freedesktop.org)
+send2trash==1.8.3; sys_platform == "linux"
 
 # Desarrollo / tests / build
 pytest==9.0.2

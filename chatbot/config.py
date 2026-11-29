@@ -10,6 +10,7 @@ Prioridad: variable de entorno > keyring > archivo de configuración > valor por
 """
 
 import os
+import sys
 import json
 import tempfile
 import time
@@ -25,7 +26,11 @@ except ImportError:
 
 # ── Rutas de configuración ────────────────────────────────────────────────────
 
-_CONFIG_DIR  = Path(os.environ.get("APPDATA", Path.home())) / "DiskAnalyzer"
+if sys.platform == "win32":
+    _CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "DiskAnalyzer"
+else:
+    from core.linux.paths import config_dir
+    _CONFIG_DIR = config_dir()     # ~/.config/DiskAnalyzer
 _CONFIG_FILE = _CONFIG_DIR / "settings.json"
 _LEGACY_FILE = _CONFIG_DIR / "api_keys.json"   # archivo antiguo a migrar
 

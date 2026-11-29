@@ -15,6 +15,7 @@ from chatbot.model_catalog import DEFAULT_MODELS
 def _load_isolated_config(appdata: Path, monkeypatch):
     """Ejecuta chatbot/config.py como un módulo nuevo con APPDATA temporal."""
     monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(appdata))   # Linux
     spec = importlib.util.spec_from_file_location("chatbot_config_persist", Path(cfg.__file__))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

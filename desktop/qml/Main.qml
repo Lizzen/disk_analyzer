@@ -152,6 +152,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 window: win
                 drive: win.driveInfo ? win.driveInfo.root : ""
+                driveLabel: win.driveInfo ? win.driveInfo.label : ""
                 onDriveClicked: (root) => {
                     if (Scan.info.scanning && Scan.info.root === root) return;
                     win.scanDrive(root);

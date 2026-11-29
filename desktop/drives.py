@@ -11,6 +11,9 @@ _DRIVE_FIXED = 3
 
 def list_drives() -> list[dict]:
     """Unidades fijas y extraíbles con espacio total, usado y libre (bytes)."""
+    if sys.platform.startswith("linux"):
+        from core.linux.drives import list_drives as linux_drives
+        return linux_drives()
     roots: list[str] = []
     if sys.platform == "win32":
         import ctypes
@@ -35,6 +38,9 @@ def list_drives() -> list[dict]:
 
 
 def disk_usage(root: str) -> dict | None:
+    if sys.platform.startswith("linux"):
+        from core.linux.drives import disk_usage as linux_usage
+        return linux_usage(root)
     try:
         total, used, free = shutil.disk_usage(root)
     except OSError:

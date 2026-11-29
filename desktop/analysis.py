@@ -212,10 +212,26 @@ PROGRAM_DIRS = (
 )
 
 
+# Equivalentes en Linux (escritos con "\\": las rutas se normalizan antes de
+# comparar). ~/.config, ~/.cache y ~/.local/share hacen el papel de AppData.
+LINUX_PROGRAM_DIRS = (
+    "\\usr\\", "\\opt\\", "\\snap\\", "\\var\\lib\\", "\\flatpak\\", "\\.var\\app\\",
+    "\\.config\\", "\\.cache\\", "\\.local\\share\\", "\\.local\\lib\\", "\\.mozilla\\",
+    "\\.steam\\", "\\.cargo\\", "\\.rustup\\", "\\go\\pkg\\mod\\", "\\.npm\\",
+    "\\.gradle\\", "\\.m2\\", "\\.wine\\",
+)
+_IS_POSIX = os.sep == "/"
+
+
 def is_program_group(name: str, paths: list[str]) -> bool:
     """True si el grupo son archivos de programas que no conviene borrar."""
     if os.path.splitext(name)[1].lower() in PROGRAM_EXTS:
         return True
+    if _IS_POSIX:
+        if ".so." in name.lower():       # librería con versión: libfoo.so.6
+            return True
+        lowered = [p.lower().replace("/", "\\") for p in paths]
+        return any(marker in p for p in lowered for marker in PROGRAM_DIRS + LINUX_PROGRAM_DIRS)
     return any(marker in p.lower() for p in paths for marker in PROGRAM_DIRS)
 
 

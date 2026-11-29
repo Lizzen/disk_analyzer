@@ -28,6 +28,9 @@ def _resolve_log_dir(environ=os.environ) -> Path:
     override = environ.get("DISK_ANALYZER_LOG_DIR", "").strip()
     if override:
         return Path(override)
+    if sys.platform != "win32":
+        from core.linux.paths import log_dir
+        return log_dir(environ)
     return Path(environ.get("LOCALAPPDATA", Path.home())) / "DiskAnalyzer" / "logs"
 
 

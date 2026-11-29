@@ -78,7 +78,13 @@ def main() -> int:
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Disk Analyzer")
     app.setOrganizationName("DiskAnalyzer")
-    icon = base / "icon.ico"
+    if sys.platform == "win32":
+        icon = base / "icon.ico"
+    else:
+        icon = base / "assets" / "icon" / "icon-256.png"
+        # Wayland no usa el icono de la ventana: lo toma del lanzador
+        # disk-analyzer.desktop con este mismo nombre.
+        app.setDesktopFileName("disk-analyzer")
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
     font = QFont("Segoe UI Variable Text")

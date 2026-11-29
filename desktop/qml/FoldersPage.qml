@@ -34,12 +34,15 @@ Item {
     // migas de pan: raíz + segmentos por debajo
     readonly property var crumbs: {
         if (!root) return [];
-        var out = [{ label: root.replace(/\\$/, ""), path: "" }];
+        // "\" en Windows (C:\Users), "/" en Linux (/home/ana)
+        var sep = root.indexOf("\\") >= 0 ? "\\" : "/";
+        var drive = Scan.drives.find(d => d.root === root);
+        var out = [{ label: drive ? drive.label : root.replace(/\\$/, ""), path: "" }];
         if (here === root) return out;
         var rest = here.substring(root.length).replace(/^[\\\/]/, "");
         var acc = root.replace(/\\$/, "");
         rest.split(/[\\\/]/).forEach(function (seg) {
-            acc = acc + "\\" + seg;
+            acc = acc.endsWith(sep) ? acc + seg : acc + sep + seg;
             out.push({ label: seg, path: acc });
         });
         return out;

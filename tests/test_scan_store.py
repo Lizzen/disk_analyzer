@@ -4,40 +4,41 @@ from fastapi.testclient import TestClient
 
 import api
 from core.scan_store import ScanStore
+from tests.paths import P
 
 
 def _entries():
     return [
         {
-            "path": r"C:\data\video.mp4",
+            "path": P(r"C:\data\video.mp4"),
             "name": "video.mp4",
             "size": 300,
             "category": "Videos",
             "extension": ".mp4",
             "is_cache": False,
-            "parent_dir": r"C:\data",
+            "parent_dir": P(r"C:\data"),
             "mtime": 30,
             "atime": 30,
         },
         {
-            "path": r"C:\data\node_modules\cache.bin",
+            "path": P(r"C:\data\node_modules\cache.bin"),
             "name": "cache.bin",
             "size": 200,
             "category": "Otros",
             "extension": ".bin",
             "is_cache": True,
-            "parent_dir": r"C:\data\node_modules",
+            "parent_dir": P(r"C:\data\node_modules"),
             "mtime": 20,
             "atime": 20,
         },
         {
-            "path": r"C:\data\readme.txt",
+            "path": P(r"C:\data\readme.txt"),
             "name": "readme.txt",
             "size": 100,
             "category": "Documentos",
             "extension": ".txt",
             "is_cache": False,
-            "parent_dir": r"C:\data",
+            "parent_dir": P(r"C:\data"),
             "mtime": 10,
             "atime": 10,
         },
@@ -45,7 +46,7 @@ def _entries():
 
 
 def test_scan_store_filters_sorts_and_pages(tmp_path):
-    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path)
+    store = ScanStore(uuid4().hex, P(r"C:\data"), base_dir=tmp_path)
     try:
         store.add_files(_entries())
         assert store.count() == 3
@@ -74,7 +75,7 @@ def test_scan_store_filters_sorts_and_pages(tmp_path):
 
 
 def test_scan_store_aggregate_totals(tmp_path):
-    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path)
+    store = ScanStore(uuid4().hex, P(r"C:\data"), base_dir=tmp_path)
     try:
         assert store.aggregate() == {
             "files": 0, "bytes": 0, "cache_files": 0, "cache_bytes": 0, "categories": {},
@@ -91,7 +92,7 @@ def test_scan_store_aggregate_totals(tmp_path):
             "Documentos": {"files": 1, "bytes": 100},
         }
 
-        store.remove_path(r"C:\data\node_modules")
+        store.remove_path(P(r"C:\data\node_modules"))
         agg = store.aggregate()
         assert agg["bytes"] == 400
         assert agg["cache_bytes"] == 0
@@ -107,7 +108,7 @@ def _index_names(store):
 
 
 def test_scan_store_bulk_defers_indexes_until_finish(tmp_path):
-    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path, bulk=True)
+    store = ScanStore(uuid4().hex, P(r"C:\data"), base_dir=tmp_path, bulk=True)
     try:
         assert store.bulk is True
         assert _index_names(store) == set()
@@ -126,7 +127,7 @@ def test_scan_store_bulk_defers_indexes_until_finish(tmp_path):
 
 
 def test_scan_store_bulk_keeps_last_version_of_repeated_path(tmp_path):
-    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path, bulk=True)
+    store = ScanStore(uuid4().hex, P(r"C:\data"), base_dir=tmp_path, bulk=True)
     try:
         entries = _entries()
         store.add_files(entries)
@@ -144,10 +145,10 @@ def test_scan_store_bulk_keeps_last_version_of_repeated_path(tmp_path):
 
 
 def test_scan_store_remove_files_by_exact_path(tmp_path):
-    store = ScanStore(uuid4().hex, r"C:\data", base_dir=tmp_path)
+    store = ScanStore(uuid4().hex, P(r"C:\data"), base_dir=tmp_path)
     try:
         store.add_files(_entries())
-        assert store.remove_files([r"C:\data\video.mp4", r"C:\data\no-existe.bin"]) == 1
+        assert store.remove_files([P(r"C:\data\video.mp4"), P(r"C:\data\no-existe.bin")]) == 1
         assert store.count() == 2
         assert store.remove_files([]) == 0
     finally:
@@ -163,7 +164,7 @@ def test_health_endpoint():
 
 def test_scan_files_endpoint_uses_active_store(tmp_path, monkeypatch):
     scan_id = uuid4().hex
-    store = ScanStore(scan_id, r"C:\data", base_dir=tmp_path)
+    store = ScanStore(scan_id, P(r"C:\data"), base_dir=tmp_path)
     store.add_files(_entries())
     monkeypatch.setattr(api, "current_scan_store", store)
     monkeypatch.setattr(api, "current_scan_id", scan_id)

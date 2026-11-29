@@ -200,11 +200,13 @@ def test_tests_do_not_log_to_real_localappdata():
 
 def test_resolve_log_dir_default_and_override(tmp_path):
     local = str(tmp_path / "local")
-    assert api._resolve_log_dir({"LOCALAPPDATA": local}) == Path(local) / "DiskAnalyzer" / "logs"
-    assert api._resolve_log_dir({"LOCALAPPDATA": local, "DISK_ANALYZER_LOG_DIR": "  "}) == \
+    # Windows: %LOCALAPPDATA%\DiskAnalyzer\logs; Linux: $XDG_STATE_HOME/DiskAnalyzer/logs
+    base = {"LOCALAPPDATA": local, "XDG_STATE_HOME": local}
+    assert api._resolve_log_dir(base) == Path(local) / "DiskAnalyzer" / "logs"
+    assert api._resolve_log_dir({**base, "DISK_ANALYZER_LOG_DIR": "  "}) == \
         Path(local) / "DiskAnalyzer" / "logs"
     assert api._resolve_log_dir(
-        {"LOCALAPPDATA": local, "DISK_ANALYZER_LOG_DIR": str(tmp_path / "x")}
+        {**base, "DISK_ANALYZER_LOG_DIR": str(tmp_path / "x")}
     ) == tmp_path / "x"
 
 

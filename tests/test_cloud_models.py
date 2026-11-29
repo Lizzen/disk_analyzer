@@ -109,6 +109,7 @@ def test_migrate_settings_reports_changes_and_ignores_local_models():
 def _load_isolated_config(appdata: Path, monkeypatch):
     """Ejecuta chatbot/config.py como un módulo nuevo con APPDATA temporal."""
     monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(appdata))   # Linux
     path = Path(cfg.__file__)
     spec = importlib.util.spec_from_file_location("chatbot_config_isolated", path)
     module = importlib.util.module_from_spec(spec)

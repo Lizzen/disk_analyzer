@@ -368,7 +368,7 @@ Item {
             spacing: 10
 
             Text {
-                text: Files.parentPath !== "" ? "Archivos en " + (Files.parentPath.split("\\").pop() || Files.parentPath)
+                text: Files.parentPath !== "" ? "Archivos en " + (Files.parentPath.split(/[\\\/]/).pop() || Files.parentPath)
                     : Files.category !== "" ? L.catName(Files.category)
                     : Files.oldOnly ? "Sin abrir en 6 meses" : "Archivos más grandes"
                 color: page.th.text

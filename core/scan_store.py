@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import re
 import sqlite3
 import tempfile
@@ -71,6 +72,9 @@ def _py_lower(value):
 
 
 def default_scan_dir() -> Path:
+    if sys.platform != "win32":
+        from core.linux.paths import scan_dir
+        return scan_dir()          # ~/.cache/DiskAnalyzer/scans
     root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
     return root / "DiskAnalyzer" / "scans"
 

@@ -20,8 +20,13 @@ from pathlib import Path
 # ── Directorio de logs ────────────────────────────────────────────────────────
 
 _ROOT = Path(__file__).parent.parent          # raíz del proyecto
-LOGS_DIR = _ROOT / "logs"
-LOGS_DIR.mkdir(exist_ok=True)
+if sys.platform == "win32":
+    LOGS_DIR = _ROOT / "logs"
+else:
+    # En Linux la carpeta del programa puede ser de solo lectura (AppImage, /opt)
+    from core.linux.paths import log_dir
+    LOGS_DIR = log_dir()
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Configuración del logger ──────────────────────────────────────────────────
 
