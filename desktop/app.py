@@ -226,7 +226,7 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
             QTimer.singleShot(int(env["DKA_FILE_MENU"]) + 400,
                               lambda: files_page.setProperty("menuShotPath", menu_png))
     if env.get("DKA_AUTOSCAN"):
-        QTimer.singleShot(300, lambda: root.scanDrive(env["DKA_AUTOSCAN"]))
+        QTimer.singleShot(300, lambda: root.scanDrive(env["DKA_AUTOSCAN"], True))
 
     out = env.get("DKA_SCREENSHOT")
     if not out:

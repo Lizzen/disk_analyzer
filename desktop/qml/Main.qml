@@ -339,7 +339,7 @@ ApplicationWindow {
     Shortcut { sequences: ["Ctrl+B"]; onActivated: win.toggleRail() }
     Shortcut { sequences: ["Ctrl+J"]; onActivated: win.toggleSide() }
     Shortcut { sequences: ["Ctrl+K"]; onActivated: chat.open ? chat.hide() : win.openChat() }
-    Shortcut { sequences: ["F5"]; onActivated: if (!Scan.info.scanning && win.driveInfo) win.scanDrive(win.driveInfo.root) }
+    Shortcut { sequences: ["F5"]; onActivated: if (!Scan.info.scanning && win.driveInfo) win.scanDrive(win.driveInfo.root, true) }
     Shortcut { sequences: ["F1"]; onActivated: help.open() }
     Shortcut {
         sequences: ["/"]
