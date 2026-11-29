@@ -234,6 +234,7 @@ def test_shutdown_closes_queued_old_stores(qapp, monkeypatch, tmp_path):
 
 # ── 6. la misma carpeta temporal no aparece dos veces ──
 
+@pytest.mark.skipif(not IS_WINDOWS, reason="%TEMP% y mayúsculas: caso de Windows (Linux en test_linux_platform)")
 def test_temp_roots_dedup_same_folder_written_differently(tmp_path, monkeypatch):
     from core import temp_files
 

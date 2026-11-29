@@ -2,6 +2,7 @@
 concurrentes con el escritor y cierre seguro con lecturas en curso."""
 
 import os
+import sys
 import threading
 import time
 from uuid import uuid4
@@ -65,6 +66,10 @@ def path_mode(request, monkeypatch):
 def test_exec_in_temp_non_ascii_store_matches_in_memory(store, monkeypatch, stored_case):
     monkeypatch.setenv("TEMP", TEMP_NON_ASCII)
     monkeypatch.setenv("TMP", TEMP_NON_ASCII)
+    if not sys.platform.startswith("win"):
+        # En Linux la carpeta temporal no sale de %TEMP% sino de /tmp, /var/tmp...
+        from core.linux import temp_files as linux_temp
+        monkeypatch.setattr(linux_temp, "shared_temp_dirs", lambda: [TEMP_NON_ASCII])
     monkeypatch.setenv("LOCALAPPDATA", os.path.join(USER, "AppData", "Local"))
     stored_temp = _recase(TEMP_NON_ASCII, stored_case)
     files = [

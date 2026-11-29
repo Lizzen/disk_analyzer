@@ -20,7 +20,7 @@ GridLayout {
             ["/", "Filtrar la lista por nombre o ruta"],
             ["↑ ↓", "Moverse por la lista"],
             ["Espacio", "Marcar o desmarcar el archivo"],
-            ["Intro", "Abrir su carpeta en el Explorador"],
+            ["Intro", "Abrir su carpeta en el " + Plat.t.fileManager],
             ["Supr", "Mover a la papelera los marcados (o el actual)"],
             ["Mayús+Supr", "Eliminar para siempre (pide confirmación)"],
             ["Menú", "Opciones del archivo (también clic derecho)"],

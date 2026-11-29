@@ -10,9 +10,9 @@
 [![Version](https://img.shields.io/badge/version-2.0.0-6366f1.svg)](CHANGELOG.md)
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](#license)
-[![OS: Windows](https://img.shields.io/badge/OS-Windows%2010%2F11-lightgrey.svg)]()
+[![OS: Windows | Linux](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux-lightgrey.svg)]()
 
-A fast disk space analyzer for Windows with an **integrated AI assistant**. Scan a drive, see what is taking up space, clean it up safely and ask the assistant what to do next.
+A fast disk space analyzer for Windows and Linux with an **integrated AI assistant**. Scan a drive, see what is taking up space, clean it up safely and ask the assistant what to do next.
 
 > The interface is in Spanish. In this README, button and menu names are quoted as they appear in the app, with a translation.
 
@@ -35,6 +35,51 @@ Get the latest published version from the **[Releases page](https://github.com/L
 > Version 2.0.0 is not published yet. Until it is, Releases offers the 1.x version (web interface). To try 2.0.0 now, [run it from source](#running-from-source).
 
 Windows asks for administrator rights when the app starts. This is needed to scan every folder on the drive.
+
+On **Linux**, download `DiskAnalyzer-<version>-x86_64.AppImage`, make it executable and open it. See [Linux](#-linux) for details.
+
+---
+
+## 🐧 Linux
+
+The Linux version is the same app: the same window, sections, shortcuts, themes and AI assistant. Only what depends on the operating system changes, and it uses the Linux equivalent.
+
+Requirements: a 64-bit distribution from 2022 or later (Ubuntu 22.04, Debian 12, Fedora 39 or newer), with X11 or Wayland.
+
+```bash
+chmod +x DiskAnalyzer-*-x86_64.AppImage
+./DiskAnalyzer-*-x86_64.AppImage                     # open the app
+./DiskAnalyzer-*-x86_64.AppImage --install-desktop   # add it to the applications menu
+```
+
+`--uninstall-desktop` removes the menu entry again. Neither needs root.
+
+| On Windows | On Linux |
+|---|---|
+| Drives `C:`, `D:` | Mounted disks: `/`, `/home`, USB drives… A scan never crosses into another disk, `/proc` or `/sys`. |
+| Asks for administrator rights | Runs as your user (Linux desktop apps do not run as root). Folders you cannot read are counted as *Sistema y sin acceso* (System and no access). |
+| Recycle Bin | The desktop trash, so items can be restored from Files, Dolphin… |
+| Open in Explorer | Opens your file manager with the file selected. |
+| Windows temp files and browser caches | Chrome, Chromium, Edge, Brave and Firefox caches (including snap and flatpak) and thumbnails. In `/tmp` and `/var/tmp` only your own files older than a day and from before the last boot are deleted, because Linux does not lock files that are in use. |
+| Windows Credential Manager | The system keyring (GNOME Keyring or KWallet). |
+| `%APPDATA%\DiskAnalyzer` | `~/.config/DiskAnalyzer` (settings), `~/.cache/DiskAnalyzer` (scan index), `~/.local/state/DiskAnalyzer/logs` |
+| System section (PowerShell) | The same data without root: `/sys`, `lsblk`, UDisks (SMART), udev (RAM modules), `lspci`, `nvidia-smi`. |
+
+From source, `./run.sh` creates the virtual environment the first time and opens the app. It needs `python3-venv`, and `libxcb-cursor0` on X11:
+
+```bash
+sudo apt install python3-venv libxcb-cursor0   # Ubuntu/Debian
+./run.sh
+```
+
+To build the AppImage and a `.tar.gz` (tests, PyInstaller, dependency check and packaging):
+
+```bash
+./build_linux.sh                # downloads appimagetool 1.9.0 the first time
+./build_linux.sh --no-appimage  # only dist/DiskAnalyzer-Linux and the .tar.gz
+```
+
+Build on the oldest distribution you want to support: the AppImage works on newer ones, not older ones. The GitHub workflow (`.github/workflows/ci.yml`) builds it on Ubuntu 22.04 for every `v*` tag.
 
 ---
 
@@ -96,7 +141,7 @@ The assistant can also be used in these ways:
 ### Setup
 
 1. Open **Ajustes › Asistente de IA** (Settings › AI assistant) with Ctrl+,, or *Configurar claves y modelos…* from the provider menu in the chat.
-2. Expand a provider and paste its API key. Keys are stored in the Windows Credential Manager.
+2. Expand a provider and paste its API key. Keys are stored in the Windows Credential Manager (on Linux, in the system keyring).
 3. Choose a model. *Consultar API* lists the models available to your key, and *Buscar en el servidor* lists local models for Ollama, LM Studio and llama.cpp.
 4. Press **Probar conexión** (Test connection) to send a real minimal call, then **Usar en el chat** (Use in chat).
 
@@ -156,8 +201,10 @@ python run_desktop.py
 
 ```bash
 # Single file for GitHub Releases (about 58 MB)
-pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath distelease
-# Output: distelease\DiskAnalyzer.exe
+pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath dist
+elease
+# Output: dist
+elease\DiskAnalyzer.exe
 
 # Folder version for development (starts faster, nothing to unpack)
 pyinstaller disk_analyzer_desktop.spec --noconfirm
@@ -183,6 +230,9 @@ disk_analyzer/
 ├── run_desktop.py              # Desktop launcher (asks for administrator rights)
 ├── disk_analyzer_desktop.spec  # PyInstaller build (folder, for development)
 ├── disk_analyzer_desktop_onefile.spec  # PyInstaller build (single .exe for Releases)
+├── run.sh, build_linux.sh      # Linux: run from source; build AppImage and .tar.gz
+├── disk_analyzer_linux.spec    # PyInstaller build for Linux
+├── packaging/linux/            # Linux applications menu entry (.desktop)
 ├── desktop/                    # Native interface (PySide6 + QML)
 │   ├── app.py                  # Window, engine and bridges to QML
 │   ├── scan_controller.py      # Scan, index, totals, deletion and cleanup
@@ -198,7 +248,8 @@ disk_analyzer/
 │   ├── risk_detector.py        # Post-scan risk analysis
 │   ├── temp_files.py           # Temp folders, per-file cleanup, open browsers
 │   ├── system_info.py          # Hardware, disks and processes (WMI/psutil)
-│   └── trash.py                # Recycle Bin, protected permanent delete
+│   ├── trash.py                # Recycle Bin, protected permanent delete
+│   └── linux/                  # Linux equivalents: disks, trash, temp files, system info
 ├── chatbot/                    # Providers, keys and context sent to the AI
 ├── assets/icon/                # Icon sources (SVG)
 ├── utils/                      # Formatting and logger
@@ -239,7 +290,7 @@ cd frontend && npm ci && npm run build && cd ..
 
 ## Security & Privacy
 
-- **Secure credential storage.** API keys live in the Windows Credential Manager, never in plain-text files.
+- **Secure credential storage.** API keys live in the Windows Credential Manager or, on Linux, in the system keyring, never in plain-text files.
 - **Protected deletion.** Critical system paths (`C:\`, `C:\Windows`, `System32`…) and their parents are rejected, and symlink targets are checked before deleting.
 - **Explicit confirmation.** Permanent delete asks first and can only be confirmed with a click.
 - **Safe temp cleanup.**
@@ -273,9 +324,9 @@ See the `LICENSE` file for full terms.
 [![Version](https://img.shields.io/badge/version-2.0.0-6366f1.svg)](CHANGELOG.md#español)
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](#licencia)
-[![OS: Windows](https://img.shields.io/badge/OS-Windows%2010%2F11-lightgrey.svg)]()
+[![OS: Windows | Linux](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux-lightgrey.svg)]()
 
-Analizador de espacio en disco para Windows con **asistente de IA integrado**. Analiza una unidad, mira qué ocupa espacio, límpiala con seguridad y pregunta al asistente qué hacer.
+Analizador de espacio en disco para Windows y Linux con **asistente de IA integrado**. Analiza una unidad, mira qué ocupa espacio, límpiala con seguridad y pregunta al asistente qué hacer.
 
 > ### 🆕 Novedades de la 2.0.0
 > Disk Analyzer es ahora una **aplicación de escritorio nativa** (PySide6 + Qt Quick) con ventana y lanzador propios. Ya no usa navegador ni servidor web local.
@@ -296,6 +347,51 @@ Descarga la última versión publicada desde la **[página de Releases](https://
 > La versión 2.0.0 aún no está publicada. Hasta entonces, Releases ofrece la versión 1.x (interfaz web). Para probar la 2.0.0 ya, [ejecútala desde el código](#ejecutar-desde-el-código-fuente).
 
 Windows pide permisos de administrador al abrir la app. Hacen falta para analizar todas las carpetas del disco.
+
+En **Linux**, descarga `DiskAnalyzer-<versión>-x86_64.AppImage`, dale permiso de ejecución y ábrelo. Más detalles en [Linux](#-linux-1).
+
+---
+
+## 🐧 Linux
+
+La versión de Linux es la misma app: la misma ventana, secciones, atajos, temas y asistente de IA. Solo cambia lo que depende del sistema operativo, que usa su equivalente en Linux.
+
+Requisitos: una distribución de 64 bits de 2022 o posterior (Ubuntu 22.04, Debian 12, Fedora 39 o más recientes), con X11 o Wayland.
+
+```bash
+chmod +x DiskAnalyzer-*-x86_64.AppImage
+./DiskAnalyzer-*-x86_64.AppImage                     # abre la app
+./DiskAnalyzer-*-x86_64.AppImage --install-desktop   # la añade al menú de aplicaciones
+```
+
+`--uninstall-desktop` quita la entrada del menú. Ninguna de las dos necesita root.
+
+| En Windows | En Linux |
+|---|---|
+| Unidades `C:`, `D:` | Discos montados: `/`, `/home`, memorias USB… Un análisis nunca entra en otro disco, ni en `/proc` o `/sys`. |
+| Pide permisos de administrador | Se ejecuta con tu usuario (en Linux las apps de escritorio no se ejecutan como root). Las carpetas que no puedes leer cuentan como «Sistema y sin acceso». |
+| Papelera de reciclaje | La papelera del escritorio: se puede restaurar desde Archivos, Dolphin… |
+| Abrir en el Explorador | Abre tu gestor de archivos con el archivo seleccionado. |
+| Temporales de Windows y cachés de navegadores | Cachés de Chrome, Chromium, Edge, Brave y Firefox (también snap y flatpak) y miniaturas. En `/tmp` y `/var/tmp` solo se borran tus archivos de más de un día y de antes del último arranque, porque Linux no bloquea los archivos en uso. |
+| Administrador de credenciales de Windows | El llavero del sistema (GNOME Keyring o KWallet). |
+| `%APPDATA%\DiskAnalyzer` | `~/.config/DiskAnalyzer` (ajustes), `~/.cache/DiskAnalyzer` (índice del análisis), `~/.local/state/DiskAnalyzer/logs` |
+| Sección Sistema (PowerShell) | Los mismos datos sin root: `/sys`, `lsblk`, UDisks (SMART), udev (módulos de RAM), `lspci`, `nvidia-smi`. |
+
+Desde el código fuente, `./run.sh` crea el entorno virtual la primera vez y abre la app. Necesita `python3-venv`, y `libxcb-cursor0` en X11:
+
+```bash
+sudo apt install python3-venv libxcb-cursor0   # Ubuntu/Debian
+./run.sh
+```
+
+Para generar el AppImage y un `.tar.gz` (tests, PyInstaller, comprobación de dependencias y empaquetado):
+
+```bash
+./build_linux.sh                # descarga appimagetool 1.9.0 la primera vez
+./build_linux.sh --no-appimage  # solo dist/DiskAnalyzer-Linux y el .tar.gz
+```
+
+Compila en la distribución más antigua que quieras soportar: el AppImage funciona en las posteriores, no en las anteriores. El workflow de GitHub (`.github/workflows/ci.yml`) lo genera en Ubuntu 22.04 con cada etiqueta `v*`.
 
 ---
 
@@ -357,7 +453,7 @@ El asistente también se puede usar así:
 ### Configurar la IA
 
 1. Abre **Ajustes › Asistente de IA** (Ctrl+,), o *Configurar claves y modelos…* desde el menú de proveedor del chat.
-2. Despliega un proveedor y pega su clave de API. Se guarda en el Administrador de credenciales de Windows.
+2. Despliega un proveedor y pega su clave de API. Se guarda en el Administrador de credenciales de Windows (en Linux, en el llavero del sistema).
 3. Elige un modelo. *Consultar API* muestra los modelos disponibles para tu clave, y *Buscar en el servidor* lista los modelos locales de Ollama, LM Studio y llama.cpp.
 4. Pulsa **Probar conexión** para hacer una llamada real mínima y luego **Usar en el chat**.
 
@@ -429,8 +525,10 @@ python run_desktop.py
 
 ```bash
 # Un solo archivo para GitHub Releases (unos 58 MB)
-pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath distelease
-# Resultado: distelease\DiskAnalyzer.exe
+pyinstaller disk_analyzer_desktop_onefile.spec --noconfirm --distpath dist
+elease
+# Resultado: dist
+elease\DiskAnalyzer.exe
 
 # Versión en carpeta para desarrollo (arranca antes, no descomprime nada)
 pyinstaller disk_analyzer_desktop.spec --noconfirm
@@ -456,6 +554,9 @@ disk_analyzer/
 ├── run_desktop.py              # Lanzador de escritorio (pide permisos de administrador)
 ├── disk_analyzer_desktop.spec  # Compilación PyInstaller (carpeta, para desarrollo)
 ├── disk_analyzer_desktop_onefile.spec  # Compilación PyInstaller (un solo .exe para Releases)
+├── run.sh, build_linux.sh      # Linux: ejecutar desde el código; generar AppImage y .tar.gz
+├── disk_analyzer_linux.spec    # Compilación PyInstaller para Linux
+├── packaging/linux/            # Entrada del menú de aplicaciones de Linux (.desktop)
 ├── desktop/                    # Interfaz nativa (PySide6 + QML)
 │   ├── app.py                  # Ventana, motor y puentes con QML
 │   ├── scan_controller.py      # Análisis, índice, totales, borrado y limpieza
@@ -471,7 +572,8 @@ disk_analyzer/
 │   ├── risk_detector.py        # Análisis de riesgos
 │   ├── temp_files.py           # Carpetas temporales, limpieza archivo a archivo, navegadores abiertos
 │   ├── system_info.py          # Hardware, discos y procesos (WMI/psutil)
-│   └── trash.py                # Papelera y borrado permanente protegido
+│   ├── trash.py                # Papelera y borrado permanente protegido
+│   └── linux/                  # Equivalentes de Linux: discos, papelera, temporales, sistema
 ├── chatbot/                    # Proveedores, claves y contexto que recibe la IA
 ├── assets/icon/                # Fuentes del icono (SVG)
 ├── utils/                      # Formato y registro
@@ -527,7 +629,7 @@ cd frontend && npm ci && npm run build && cd ..
 
 ## Seguridad y privacidad
 
-- **Credenciales seguras.** Las claves de API se guardan en el Administrador de credenciales de Windows, nunca en texto plano.
+- **Credenciales seguras.** Las claves de API se guardan en el Administrador de credenciales de Windows o, en Linux, en el llavero del sistema, nunca en texto plano.
 - **Borrado protegido.** Se rechazan las rutas críticas del sistema (`C:\`, `C:\Windows`, `System32`…) y sus carpetas padre, y se comprueba el destino real de los enlaces simbólicos antes de borrar.
 - **Confirmación explícita.** El borrado permanente pregunta antes y solo se confirma con un clic.
 - **Limpieza segura.**

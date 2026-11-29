@@ -26,6 +26,26 @@ REGENERABLE_NAMES: dict[str, str] = {
     ".cache": "Caché de herramientas, se vuelve a llenar sola",
 }
 
+_IS_POSIX = os.sep == "/"
+
+
+def _is_app_cache_dir(path: str) -> bool:
+    """Linux: ~/.cache es la caché general de todas las aplicaciones (y la de
+    esta app, con sus índices), no la de un proyecto. Igual la .cache de cada
+    app snap (~/snap/firefox/common/.cache). Mandarlas a la papelera no es
+    «borrar dependencias regenerables»."""
+    home = os.path.expanduser("~")
+    path = os.path.normpath(path)
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    xdg = os.path.normpath(xdg if os.path.isabs(xdg) else os.path.join(home, ".cache"))
+    if path == xdg:
+        return True
+    parent = os.path.dirname(path)
+    if parent.startswith(os.path.join(home, "snap") + os.sep):
+        return True
+    # carpeta personal de cualquier usuario: /home/ana/.cache, /root/.cache
+    return os.path.dirname(parent) == "/home" or parent == "/root"
+
 
 def _key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
@@ -176,6 +196,8 @@ class FolderIndex:
             name = os.path.basename(node[0]).lower()
             if name not in REGENERABLE_NAMES or node[1] <= 0:
                 continue
+            if _IS_POSIX and name == ".cache" and _is_app_cache_dir(node[0]):
+                continue
             # descartar si un ancestro ya es regenerable (p. ej. node_modules anidados)
             parent, nested = node[3], False
             while parent in self._nodes:
@@ -220,7 +242,6 @@ LINUX_PROGRAM_DIRS = (
     "\\.steam\\", "\\.cargo\\", "\\.rustup\\", "\\go\\pkg\\mod\\", "\\.npm\\",
     "\\.gradle\\", "\\.m2\\", "\\.wine\\",
 )
-_IS_POSIX = os.sep == "/"
 
 
 def is_program_group(name: str, paths: list[str]) -> bool:

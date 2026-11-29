@@ -205,7 +205,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
         color: ai.th.dim
         font.pixelSize: 12
-        text: "Las claves se guardan en el Administrador de credenciales de Windows, no en archivos. "
+        text: "Las claves se guardan en el " + Plat.t.keyStore + ", no en archivos. "
             + "Con un proveedor en la nube se envía un resumen del análisis (rutas y tamaños), nunca el contenido de tus archivos."
     }
 }

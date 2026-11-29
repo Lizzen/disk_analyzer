@@ -13,6 +13,7 @@ NO se envía el contenido de ningún fichero, solo sus metadatos.
 """
 
 from __future__ import annotations
+import sys
 from core.models import ScanResult, FileEntry, FolderNode
 from utils.formatters import format_size
 
@@ -97,6 +98,64 @@ Reglas importantes:
 - La única excepción de bloques de código son los diagramas Mermaid (```mermaid)
 - Si el usuario pide código ejecutable, responde que solo puedes ayudar con análisis de disco
 """
+
+# ── Linux ─────────────────────────────────────────────────────────────────────
+# El prompt de arriba es el de Windows y no se toca. En Linux se sustituyen los
+# fragmentos que hablan de Windows por sus equivalentes (rutas, glosario...).
+
+_LINUX_GLOSSARY = """\
+- ~/.cache: cachés de aplicaciones del usuario (navegadores, pip, miniaturas); casi siempre borrables, se regeneran
+- ~/.config y ~/.local/share: configuración y datos de las aplicaciones; NO borrar sin saber de qué programa son
+- ~/.local/share/Trash: la papelera; el espacio no se libera hasta vaciarla
+- snap y flatpak (/snap, /var/lib/snapd, /var/lib/flatpak, ~/.var/app): aplicaciones empaquetadas y sus revisiones antiguas; se gestionan con su propio gestor de paquetes, no borrando archivos
+- /var/log y /var/log/journal: registros del sistema; journald los recorta solo, no borrar a mano
+- /var/cache/apt, /var/cache/dnf: paquetes descargados por el gestor de paquetes; los limpia el propio gestor
+- /var/lib/docker: imágenes y contenedores de Docker; se limpian con las herramientas de Docker, nunca borrando la carpeta
+- /usr, /etc, /boot, /opt: archivos del sistema y programas instalados; nunca borrar a mano
+- swap.img / swapfile: memoria virtual de Linux (como pagefile.sys en Windows); no borrar, la gestiona el sistema
+- qcow2/vdi/vmdk: discos virtuales (QEMU/KVM, VirtualBox, VMware); borrables si ya no se usa esa máquina virtual
+- core dumps (/var/lib/systemd/coredump): volcados de memoria de programas que fallaron; seguros de borrar tras investigar
+"""
+
+_LINUX_REPLACEMENTS = (
+    ("gestión de archivos para Windows.", "gestión de archivos para Linux ({distro})."),
+    ("[SCAN:C:\\ruta\\carpeta]", "[SCAN:/ruta/carpeta]"),
+    ("escríbelas en formato Windows absoluto\n(ej: C:\\Users\\nombre\\Downloads\\archivo.zip).",
+     "escríbelas en formato Linux absoluto\n(ej: /home/nombre/Descargas/archivo.zip)."),
+    ("abrirla en el Explorador o adjuntarla", "abrirla en el gestor de archivos o adjuntarla"),
+    ("- AppData\\Local: datos de apps del usuario; incluye cachés de navegadores y tiendas de paquetes\n"
+     "- VMDK/VHD/VHDX: discos virtuales (VMware/Hyper-V); borrables si ya no se usa esa máquina virtual\n"
+     "- hiberfil.sys: archivo de hibernación; ocupa ~75% de la RAM; seguro desactivarlo si no usas hibernación\n"
+     "- pagefile.sys: memoria virtual de Windows; no borrar manualmente, gestionado por el sistema\n"
+     "- .dmp/minidump: volcados de memoria de errores del sistema; seguros de borrar tras investigar el error\n",
+     _LINUX_GLOSSARY),
+    ("- Para rutas de Windows usa barras normales o escribe solo el nombre de la carpeta sin la ruta completa",
+     "- Escribe solo el nombre de la carpeta, sin la ruta completa"),
+    ("comandos de terminal, PowerShell, batch, Python", "comandos de terminal, bash, sudo, Python"),
+)
+
+
+def _distro() -> str:
+    try:
+        with open("/etc/os-release", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "Linux"
+
+
+def linux_prompt(windows_prompt: str, distro: str | None = None) -> str:
+    prompt = windows_prompt
+    for old, new in _LINUX_REPLACEMENTS:
+        prompt = prompt.replace(old, new.replace("{distro}", distro or _distro()))
+    return prompt
+
+
+WINDOWS_SYSTEM_PROMPT = SYSTEM_PROMPT
+if sys.platform.startswith("linux"):
+    SYSTEM_PROMPT = linux_prompt(WINDOWS_SYSTEM_PROMPT)
 
 
 def build_context(

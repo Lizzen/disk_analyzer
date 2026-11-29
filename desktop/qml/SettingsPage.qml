@@ -305,7 +305,7 @@ Item {
                                     Text { text: modelData.heading; color: page.th.text; font.weight: Font.DemiBold }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: modelData.body
+                                        text: Plat.fill(modelData.body)
                                         color: page.th.muted
                                         wrapMode: Text.WordWrap
                                         lineHeight: 1.3
@@ -340,7 +340,7 @@ Item {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     color: page.th.muted
-                    text: "Versión " + AppInfo.version + ". Analizador de disco para Windows con asistente de IA. Uso no comercial."
+                    text: "Versión " + AppInfo.version + ". Analizador de disco para " + Plat.t.osName + " con asistente de IA. Uso no comercial."
                 }
                 RowLayout {
                     spacing: 8

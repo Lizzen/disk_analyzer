@@ -111,7 +111,7 @@ ApplicationWindow {
         }
         ask(paths.length === 1 ? "¿Mover a la papelera?" : "¿Mover " + paths.length + " elementos a la papelera?",
             (paths.length === 1 ? Fmt.shortPath(paths[0]) + "\n\n" : "")
-                + "Liberarás " + Fmt.size(bytes) + ". Puedes recuperarlos desde la Papelera de reciclaje.",
+                + "Liberarás " + Fmt.size(bytes) + ". Puedes recuperarlos desde la " + Plat.t.trash + ".",
             "Mover a la papelera",
             () => Scan.trashPaths(paths));
     }

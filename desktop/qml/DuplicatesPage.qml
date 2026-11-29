@@ -213,7 +213,7 @@ Item {
                                     Icon { anchors.centerIn: parent; d: L.ICON.open; size: 13; color: page.th.muted }
                                     MouseArea {
                                         id: openMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        ToolTip.visible: containsMouse; ToolTip.delay: 400; ToolTip.text: "Mostrar en el Explorador"
+                                        ToolTip.visible: containsMouse; ToolTip.delay: 400; ToolTip.text: "Mostrar en el " + Plat.t.fileManager
                                         onClicked: Scan.openInExplorer(modelData)
                                     }
                                 }

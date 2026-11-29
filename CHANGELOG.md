@@ -8,6 +8,26 @@ All notable changes to Disk Analyzer are listed here. Format based on [Keep a Ch
 
 <a id="english"></a>
 
+## [Unreleased] — Linux version (`DEV-Linux` branch)
+
+Disk Analyzer 2.0 now also runs on **Linux**. It is the same app, with the same window, sections, shortcuts, themes and AI assistant. Only what depends on the operating system changes, and it uses the Linux equivalent. The Windows version does not change.
+
+### Added
+
+- **Linux support** (Ubuntu 22.04, Debian 12, Fedora 39 or later; X11 and Wayland).
+  - **Disks.** Mounted disks instead of drive letters. A scan of `/` never crosses into another disk, `/proc`, `/sys`, `/dev` or `/run`, just as scanning `C:` never enters `D:`. Files with several hard links are counted once, and symbolic links and special files are not listed.
+  - **Trash.** Items go to the desktop trash, so they can be restored from the file manager. Each disk uses its own trash.
+  - **Open location.** Opens the file manager (Files, Dolphin…) with the file selected.
+  - **Cleanup.** Chrome, Chromium, Edge, Brave and Firefox caches, including snap and flatpak, and thumbnails. In `/tmp` and `/var/tmp`, only your own files from before the last boot and older than a day are deleted. Linux does not lock files in use, so deleting newer ones could break running programs.
+  - **System.** The same data as on Windows without root. Disk health comes from SMART through UDisks and RAM modules from udev. It loads in about 1 second.
+  - **Risks.** Scripts and installers in `/tmp` (`.sh`, `.run`, `.AppImage`, `.deb`). The swap file is treated like `pagefile.sys`, not as a suspicious file or an installer.
+  - **AI assistant.** It knows it is on Linux and which distribution, uses Linux paths and has a Linux glossary (`~/.cache`, snap, flatpak, journald, Docker…).
+  - **Settings.** API keys go to the system keyring (GNOME Keyring or KWallet). Settings, scan index and logs follow the XDG folders (`~/.config`, `~/.cache`, `~/.local/state`).
+- **Linux packaging.**
+  - `./build_linux.sh` builds an AppImage and a `.tar.gz`, and `./run.sh` runs the app from source.
+  - `--install-desktop` adds the app to the applications menu, with its icon in the Wayland dock.
+- **CI.** The tests run on Windows and Ubuntu on every push. The Linux packages are built on Ubuntu 22.04 for every `v*` tag.
+
 ## [2.0.0] — Unreleased (`DEV-UI` branch)
 
 Version 2.0.0 replaces the web interface (React + FastAPI inside pywebview) with a **native Windows desktop app** built with PySide6 and Qt Quick (QML). It has its own window and launcher and does not use a browser or local web server. The changes below are relative to the `DEV` branch (1.1.0).
@@ -81,6 +101,26 @@ These features still exist only in the web interface (`app_web.py`), which stays
 ---
 
 <a id="español"></a>
+
+## [Sin publicar] — Versión de Linux (rama `DEV-Linux`)
+
+Disk Analyzer 2.0 ahora también funciona en **Linux**. Es la misma app, con la misma ventana, secciones, atajos, temas y asistente de IA. Solo cambia lo que depende del sistema operativo, que usa su equivalente en Linux. La versión de Windows no cambia.
+
+### Añadido
+
+- **Soporte de Linux** (Ubuntu 22.04, Debian 12, Fedora 39 o posteriores; X11 y Wayland).
+  - **Discos.** Discos montados en lugar de letras de unidad. Analizar `/` nunca entra en otro disco ni en `/proc`, `/sys`, `/dev` o `/run`, igual que analizar `C:` no entra en `D:`. Los archivos con varios enlaces duros cuentan una sola vez, y los enlaces simbólicos y archivos especiales no se listan.
+  - **Papelera.** Los elementos van a la papelera del escritorio y se pueden restaurar desde el gestor de archivos. Cada disco usa su propia papelera.
+  - **Abrir ubicación.** Abre el gestor de archivos (Archivos, Dolphin…) con el archivo seleccionado.
+  - **Limpieza.** Cachés de Chrome, Chromium, Edge, Brave y Firefox, también snap y flatpak, y miniaturas. En `/tmp` y `/var/tmp` solo se borran tus archivos anteriores al último arranque y de más de un día. Linux no bloquea los archivos en uso, así que borrar los más recientes podría romper programas abiertos.
+  - **Sistema.** Los mismos datos que en Windows, sin root. La salud del disco sale del SMART vía UDisks y los módulos de RAM de udev. Carga en 1 segundo aproximadamente.
+  - **Riesgos.** Scripts e instaladores en `/tmp` (`.sh`, `.run`, `.AppImage`, `.deb`). El archivo de intercambio se trata como `pagefile.sys`, no como archivo sospechoso ni como instalador.
+  - **Asistente de IA.** Sabe que está en Linux y en qué distribución, usa rutas de Linux y tiene un glosario propio (`~/.cache`, snap, flatpak, journald, Docker…).
+  - **Ajustes.** Las claves de API van al llavero del sistema (GNOME Keyring o KWallet). Los ajustes, el índice del análisis y los registros siguen las carpetas XDG (`~/.config`, `~/.cache`, `~/.local/state`).
+- **Empaquetado para Linux.**
+  - `./build_linux.sh` genera un AppImage y un `.tar.gz`, y `./run.sh` abre la app desde el código.
+  - `--install-desktop` la añade al menú de aplicaciones, con su icono en el dock de Wayland.
+- **Integración continua.** Los tests se ejecutan en Windows y Ubuntu en cada push. Los paquetes de Linux se generan en Ubuntu 22.04 con cada etiqueta `v*`.
 
 ## [2.0.0] — Sin publicar (rama `DEV-UI`)
 

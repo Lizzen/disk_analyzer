@@ -779,6 +779,7 @@ class ScanStore:
         no_extension: bool = False,
         size_above: int = 0,
         top: int = 10,
+        exclude_paths: Iterable[str] | None = None,
     ) -> dict:
         """Conteo, bytes y los `top` archivos más grandes que cumplen el filtro.
 
@@ -789,6 +790,8 @@ class ScanStore:
           vacía no coincide con nada.
         - no_extension: solo archivos sin extensión.
         - size_above: tamaño estrictamente mayor que este valor.
+        - exclude_paths: rutas exactas que no cuentan (p. ej. el archivo de
+          intercambio de Linux, que no es un archivo sospechoso).
         Memoria acotada por `top`, independientemente del tamaño del índice.
 
         Rendimiento: el filtro de extensión usa idx_files_ext y el de tamaño
@@ -810,6 +813,10 @@ class ScanStore:
         if size_above > 0:
             clauses.append("size > ?")
             params.append(int(size_above))
+        excluded = sorted(set(exclude_paths or ()))
+        if excluded:
+            clauses.append(f"path NOT IN ({', '.join('?' * len(excluded))})")
+            params.extend(excluded)
         if path_prefixes is not None:
             prefixes = sorted({p.lower() for p in path_prefixes if p})
             if not prefixes:

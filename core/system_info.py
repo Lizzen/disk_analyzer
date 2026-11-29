@@ -10,6 +10,9 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+# En Linux los mismos datos salen de core/linux/system_info.py (sin PowerShell)
+_IS_LINUX = sys.platform.startswith("linux")
+
 _NO_WINDOW = 0x08000000
 # Salida en UTF-8 para que nombres con acentos lleguen bien a Python
 _PS_PREFIX = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -137,6 +140,9 @@ def get_disk_health() -> dict:
     Temperatura y datos SMART se intentan via StorageReliabilityCounter (requiere admin);
     si no están disponibles se devuelve null y el frontend lo indica claramente.
     """
+    if _IS_LINUX:
+        from core.linux.system_info import get_disk_health as linux_disks
+        return linux_disks()
     import shutil
 
     data = _run_ps(_DISKS_SCRIPT, timeout=40) or {}
@@ -231,6 +237,9 @@ def get_disk_health() -> dict:
 
 def get_system_info() -> dict:
     """CPU, RAM, GPU y equipo. CPU load/freq via psutil; resto via WMI."""
+    if _IS_LINUX:
+        from core.linux.system_info import get_system_info as linux_info
+        return linux_info()
     import psutil
 
     # Equipo, GPU, nvidia-smi y muestreo de CPU a la vez: el total es el del más lento

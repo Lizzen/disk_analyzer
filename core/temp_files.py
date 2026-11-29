@@ -2,6 +2,10 @@
 
 import os
 import stat
+import sys
+
+# En Linux las carpetas y las reglas salen de core/linux/temp_files.py
+_IS_LINUX = sys.platform.startswith("linux")
 
 
 def _same_dir_key(path: str) -> str:
@@ -30,6 +34,9 @@ def get_temp_roots() -> list[tuple[str, str]]:
     Cada carpeta aparece una sola vez aunque %TEMP% y %LOCALAPPDATA%/Temp la
     nombren de forma distinta.
     """
+    if _IS_LINUX:
+        from core.linux.temp_files import get_temp_roots as linux_roots
+        return linux_roots()
     roots = []
     localappdata = os.environ.get("LOCALAPPDATA", "")
     appdata      = os.environ.get("APPDATA", "")
@@ -180,8 +187,9 @@ def clean_dir_contents(root: str) -> dict:
     deleted: list[tuple[str, int]] = []
     failed = 0
     keep = _own_runtime_dirs()
+    linux_keep = _linux_keep(root)
 
-    def walk(path: str) -> None:
+    def walk(path: str, depth: int = 0) -> None:
         nonlocal failed
         try:
             entries = list(os.scandir(path))
@@ -189,6 +197,8 @@ def clean_dir_contents(root: str) -> dict:
             failed += 1
             return
         for entry in entries:
+            if linux_keep is not None and linux_keep(entry, depth):
+                continue   # Linux: en uso por un programa o de otro usuario
             if _is_link(entry):
                 try:
                     os.unlink(entry.path)
@@ -206,7 +216,7 @@ def clean_dir_contents(root: str) -> dict:
             if is_dir:
                 if keep and _same_dir_key(entry.path) in keep:
                     continue   # la app que se está ejecutando
-                walk(entry.path)
+                walk(entry.path, depth + 1)
                 try:
                     os.rmdir(entry.path)
                 except OSError:
@@ -232,20 +242,23 @@ def measure_dir(root: str) -> tuple[int, int]:
     """
     total = files = 0
     keep = _own_runtime_dirs()
-    stack = [root]
+    linux_keep = _linux_keep(root)
+    stack = [(root, 0)]
     while stack:
-        path = stack.pop()
+        path, depth = stack.pop()
         try:
             entries = list(os.scandir(path))
         except OSError:
             continue
         for entry in entries:
             try:
+                if linux_keep is not None and linux_keep(entry, depth):
+                    continue   # Linux: no se va a borrar, no se cuenta
                 if _is_link(entry):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     if not (keep and _same_dir_key(entry.path) in keep):
-                        stack.append(entry.path)
+                        stack.append((entry.path, depth + 1))
                 else:
                     total += entry.stat(follow_symlinks=False).st_size
                     files += 1
@@ -254,8 +267,19 @@ def measure_dir(root: str) -> tuple[int, int]:
     return total, files
 
 
+def _linux_keep(root: str):
+    """Linux: regla de qué no se toca al vaciar `root` (None en Windows)."""
+    if not _IS_LINUX:
+        return None
+    from core.linux.temp_files import keep_policy
+    return keep_policy(root)
+
+
 def running_browsers() -> set[str]:
     """Navegadores abiertos (bloquean su caché): {"Chrome", "Edge", ...}."""
+    if _IS_LINUX:
+        from core.linux.temp_files import running_browsers as linux_browsers
+        return linux_browsers()
     try:
         import psutil
     except ImportError:
@@ -271,6 +295,9 @@ def running_browsers() -> set[str]:
 
 def browser_of(label: str) -> str:
     """Navegador al que pertenece una carpeta de caché ("" si no es de navegador)."""
+    if _IS_LINUX:
+        from core.linux.temp_files import BROWSER_NAMES
+        return next((name for name in BROWSER_NAMES if label.startswith(name + " ")), "")
     for name in BROWSER_PROCESSES:
         if label.startswith(name):
             return name

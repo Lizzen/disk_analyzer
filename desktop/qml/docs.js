@@ -9,15 +9,15 @@ var GUIDES = [
         subtitle: "Qué hace cada sección y cómo moverte con el teclado",
         sections: [
             { heading: "Analizar una unidad",
-              body: "Pulsa una unidad en la barra superior (C:, D:…) o «Analizar». Las cifras, el mapa y la lista se rellenan mientras se analiza. «Detener» lo para y conserva lo encontrado; F5 vuelve a analizar." },
+              body: "Pulsa una unidad en la barra superior ({drives}) o «Analizar». Las cifras, el mapa y la lista se rellenan mientras se analiza. «Detener» lo para y conserva lo encontrado; F5 vuelve a analizar." },
             { heading: "Mapa y lista de archivos",
               body: "Cada punto del mapa es un trozo fijo del disco, coloreado por tipo de archivo. Pasa el ratón para ver el detalle y pulsa una categoría (en el mapa o en la leyenda) para filtrar la lista. «Ocultar mapa» lo reduce a una barra. En la lista: ↑↓ para moverte, Espacio para marcar, Intro para abrir la carpeta y Supr para mandar a la papelera. Clic derecho (o la tecla Menú) abre las opciones del archivo: abrir ubicación, preguntar a la IA, copiar la ruta, ver los archivos de su carpeta, filtrar por su tipo, papelera o eliminar para siempre (Mayús+Supr). Si el archivo está marcado, la papelera y el borrado se aplican a todos los marcados." },
             { heading: "Carpetas",
-              body: "Navega por niveles viendo cuánto ocupa cada subcarpeta. Intro o doble clic entra; Retroceso o ← sube. Desde cada carpeta puedes ver solo sus archivos, abrirla en el Explorador o mandarla a la papelera." },
+              body: "Navega por niveles viendo cuánto ocupa cada subcarpeta. Intro o doble clic entra; Retroceso o ← sube. Desde cada carpeta puedes ver solo sus archivos, abrirla en el {fileManager} o mandarla a la papelera." },
             { heading: "Duplicados",
               body: "Agrupa archivos de más de 1 MB con el mismo nombre y tamaño. «Comprobar contenido» compara los archivos de verdad; «Marcar copias sobrantes» deja la primera y marca el resto. Los archivos de programas y de AppData se ocultan: borrarlos rompería aplicaciones." },
             { heading: "Limpieza",
-              body: "Temporales de Windows y cachés de navegadores (se borran de forma permanente; lo que esté en uso se deja) y dependencias de proyectos como node_modules o venv, que se pueden volver a generar (van a la papelera)." },
+              body: "{tempDocs} y cachés de navegadores (se borran de forma permanente; lo que esté en uso se deja) y dependencias de proyectos como node_modules o venv, que se pueden volver a generar (van a la papelera)." },
             { heading: "Riesgos",
               body: "Avisos tras cada análisis: ejecutables en carpetas temporales, archivos grandes sin extensión, carpetas que crecen demasiado y duplicados. «Preguntar al asistente» le pasa el aviso completo." },
             { heading: "Sistema",
@@ -52,7 +52,7 @@ var GUIDES = [
               body: "Arranca «llama-server -m modelo.gguf». Por defecto escucha en http://127.0.0.1:9931 (la app también prueba el antiguo 8080); si usas otra dirección, cámbiala en su proveedor. Si lo lanzaste con --api-key, define la variable de entorno LLAMACPP_API_KEY.",
               link: "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md", linkLabel: "llama.cpp server" },
             { heading: "¿Dónde se guardan?",
-              body: "Las claves, en el Administrador de credenciales de Windows. Los modelos y el resto de ajustes del asistente, en %APPDATA%\\DiskAnalyzer\\settings.json (compartido con la versión web)." }
+              body: "Las claves, en el {keyStore}. Los modelos y el resto de ajustes del asistente, en {configPath} (compartido con la versión web)." }
         ]
     }
 ];

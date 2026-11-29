@@ -12,6 +12,9 @@ import subprocess
 import sys
 from typing import Tuple
 
+# En Linux se usan las equivalencias de core/linux/trash.py; en Windows, lo de aquí.
+_IS_WINDOWS = sys.platform == "win32"
+
 
 def send_to_recycle_bin(path: str) -> Tuple[bool, str]:
     """
@@ -27,6 +30,10 @@ def send_to_recycle_bin(path: str) -> Tuple[bool, str]:
         resolved = os.path.realpath(path)
         if _is_protected(resolved):
             return False, f"Enlace simbólico apunta a ruta protegida: {resolved}"
+
+    if not _IS_WINDOWS:
+        from core.linux.trash import send_to_trash
+        return send_to_trash(path)
 
     # Intento 1: pywin32
     try:
@@ -84,6 +91,9 @@ def send_to_recycle_bin(path: str) -> Tuple[bool, str]:
 
 def _build_protected_paths() -> set:
     """Construye el conjunto de rutas protegidas de forma dinámica."""
+    if not _IS_WINDOWS:
+        from core.linux.trash import protected_paths
+        return protected_paths()
     protected = {
         "C:\\",
         "C:\\Windows",
@@ -145,6 +155,10 @@ def _is_protected(path: str) -> bool:
 
 def _clear_readonly(func, path, _exc_info) -> None:
     """Quita el atributo de solo lectura y reintenta (onerror de rmtree)."""
+    if not _IS_WINDOWS:
+        from core.linux.trash import fix_permissions_and_retry
+        fix_permissions_and_retry(func, path, _exc_info)
+        return
     os.chmod(path, stat.S_IWRITE)
     func(path)
 
@@ -188,6 +202,10 @@ def delete_permanently(path: str, trusted: bool = False) -> Tuple[bool, str]:
 
 def open_in_explorer(path: str):
     """Abre el Explorador de Windows en la carpeta o seleccionando el archivo."""
+    if not _IS_WINDOWS:
+        from core.linux.trash import reveal_in_file_manager
+        reveal_in_file_manager(path)
+        return
     if os.path.isfile(path):
         subprocess.Popen(["explorer", "/select,", path])
     elif os.path.isdir(path):

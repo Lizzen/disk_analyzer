@@ -71,7 +71,7 @@ Item {
                 visible: page.root !== ""
                 compact: true
                 icon: L.ICON.open
-                text: "Abrir en el Explorador"
+                text: "Abrir en el " + Plat.t.fileManager
                 onClicked: Scan.openInExplorer(page.here)
             }
         }
@@ -188,7 +188,7 @@ Item {
                             Repeater {
                                 model: [
                                     { icon: L.ICON.file, tip: "Ver sus archivos", act: "files" },
-                                    { icon: L.ICON.open, tip: "Abrir en el Explorador", act: "open" },
+                                    { icon: L.ICON.open, tip: "Abrir en el " + Plat.t.fileManager, act: "open" },
                                     { icon: L.ICON.trash, tip: "Mover a la papelera", act: "trash" }
                                 ]
                                 delegate: Rectangle {

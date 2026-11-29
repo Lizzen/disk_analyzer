@@ -6,13 +6,22 @@ SQLite del escaneo (ScanStore) mediante consultas acotadas.
 
 from __future__ import annotations
 import os
+import sys
 from core.models import ScanResult
+
+_IS_LINUX = sys.platform.startswith("linux")
 
 # Extensiones ejecutables que no deberían estar en carpetas temporales
 _EXEC_EXTS = frozenset({".exe", ".msi", ".bat", ".ps1", ".vbs", ".cmd", ".scr", ".pif"})
+# Linux: scripts, instaladores y binarios autoejecutables (además de los de Windows)
+_LINUX_EXEC_EXTS = _EXEC_EXTS | frozenset({".sh", ".run", ".appimage", ".deb", ".rpm", ".elf"})
 
 # Prefijos de rutas temporales (en minúsculas para comparación case-insensitive)
 def _temp_prefixes() -> list[str]:
+    if _IS_LINUX:
+        # Con "/" final: /tmp/x sí, /tmpfoo/x no
+        from core.linux.temp_files import shared_temp_dirs
+        return [os.path.join(p, "").lower() for p in shared_temp_dirs()]
     prefixes = []
     localappdata = os.environ.get("LOCALAPPDATA", "")
     for var in ("TEMP", "TMP"):
@@ -28,6 +37,9 @@ _GROWTH_SUSPICIOUS = {
     "appdata", "temp", "tmp", "downloads", "descargas",
     "cache", ".cache", "node_modules",
 }
+if _IS_LINUX:
+    # Registros del sistema y contenedores: crecen sin que el usuario lo note
+    _GROWTH_SUSPICIOUS = _GROWTH_SUSPICIOUS | {"journal", "log", "docker", "trash"}
 _GROWTH_THRESHOLD = 5 * 1024 ** 3   # 5 GB
 _DUP_WASTE_THRESHOLD = 500 * 1024 ** 2  # 500 MB
 _LARGE_NO_EXT_THRESHOLD = 100 * 1024 ** 2  # 100 MB
@@ -66,18 +78,25 @@ def detect_risks(scan: ScanResult, store=None) -> list[dict]:
     """
     alerts: list[dict] = []
     temp_prefixes = _temp_prefixes()
+    exec_exts = _LINUX_EXEC_EXTS if _IS_LINUX else _EXEC_EXTS
+    # Linux: el archivo de intercambio (/swapfile) no tiene extensión y es normal
+    if _IS_LINUX:
+        from core.linux.drives import swap_files
+        system_files = swap_files()
+    else:
+        system_files = set()
 
     # ── Regla 1: Ejecutables en carpetas temporales ────────────────────────────
     if store is not None:
         exec_in_temp = store.summarize(
-            extensions=_EXEC_EXTS,
+            extensions=exec_exts,
             path_prefixes=temp_prefixes,
             top=_TOP_FILES,
         )
     else:
         exec_in_temp = _summarize_files(
             scan.files,
-            lambda f: _get(f, "extension", "").lower() in _EXEC_EXTS
+            lambda f: _get(f, "extension", "").lower() in exec_exts
             and any(_get(f, "path", "").lower().startswith(p) for p in temp_prefixes),
         )
 
@@ -87,8 +106,11 @@ def detect_risks(scan: ScanResult, store=None) -> list[dict]:
             "type":        "executable_in_temp",
             "severity":    "high",
             "title":       f"{exec_in_temp['count']} ejecutable(s) en carpetas temporales",
-            "description": "Se encontraron archivos .exe/.bat/.ps1 en carpetas TEMP. "
-                           "Pueden ser instaladores huérfanos o software sospechoso.",
+            "description": ("Se encontraron scripts o instaladores (.sh/.run/.AppImage/.deb) en /tmp "
+                            "o /var/tmp. Pueden ser instaladores huérfanos o software sospechoso."
+                            if _IS_LINUX else
+                            "Se encontraron archivos .exe/.bat/.ps1 en carpetas TEMP. "
+                            "Pueden ser instaladores huérfanos o software sospechoso."),
             "path":        top[0]["path"],
             "size":        exec_in_temp["bytes"],
             "action":      "open",
@@ -101,12 +123,14 @@ def detect_risks(scan: ScanResult, store=None) -> list[dict]:
             no_extension=True,
             size_above=_LARGE_NO_EXT_THRESHOLD,
             top=_TOP_FILES,
+            exclude_paths=system_files or None,
         )
     else:
         large_no_ext = _summarize_files(
             scan.files,
             lambda f: not _get(f, "extension", "")
-            and _get(f, "size", 0) > _LARGE_NO_EXT_THRESHOLD,
+            and _get(f, "size", 0) > _LARGE_NO_EXT_THRESHOLD
+            and _get(f, "path", "") not in system_files,
         )
 
     if large_no_ext["count"]:

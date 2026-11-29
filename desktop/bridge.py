@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Property, QObject, QSettings, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
-from . import fmt
+from . import fmt, platform_text
 from .theme import CATEGORIES, DEFAULT_THEME, THEMES, get_theme
 
 
@@ -80,7 +80,8 @@ class Formatter(QObject):
 
 
 class Settings(QObject):
-    """Preferencias simples persistentes (registro de Windows vía QSettings)."""
+    """Preferencias simples persistentes vía QSettings (registro de Windows;
+    ~/.config/DiskAnalyzer/Desktop.conf en Linux)."""
 
     def __init__(self, settings: QSettings, parent=None):
         super().__init__(parent)
@@ -93,6 +94,19 @@ class Settings(QObject):
     @Slot(str, "QVariant")
     def set(self, key: str, value) -> None:
         self._s.setValue(key, value)
+
+
+class PlatformText(QObject):
+    """Textos que dependen del sistema operativo: Plat.t.fileManager en QML."""
+
+    @Property("QVariantMap", constant=True)
+    def t(self):
+        return platform_text.TEXTS
+
+    @Slot(str, result=str)
+    def fill(self, text: str) -> str:
+        """Rellena los marcadores {fileManager}, {keyStore}... de docs.js."""
+        return platform_text.fill(text)
 
 
 class AppInfo(QObject):

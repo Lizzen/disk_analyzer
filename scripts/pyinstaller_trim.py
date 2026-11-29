@@ -45,10 +45,17 @@ _DROP_DLL_PREFIXES = (
 
 def _keep(dest: str) -> bool:
     path = dest.replace("\\", "/").lower()
+    # Linux: PySide6/Qt/qml, PySide6/Qt/translations... (en Windows, PySide6/qml)
+    path = path.replace("pyside6/qt/", "pyside6/", 1)
     if path.startswith(_DROP_DIRS) or path in _DROP_FILES:
         return False
     name = path.rsplit("/", 1)[-1]
-    return not (name.endswith(".dll") and name.startswith(_DROP_DLL_PREFIXES))
+    if name.endswith(".dll"):
+        return not name.startswith(_DROP_DLL_PREFIXES)
+    # Linux: libQt6QuickControls2Material.so.6 equivale a Qt6QuickControls2Material.dll
+    if name.startswith("lib") and (".so." in name or name.endswith(".so")):
+        return not name[3:].startswith(_DROP_DLL_PREFIXES)
+    return True
 
 
 def trim(toc):

@@ -70,6 +70,23 @@ def disk_usage(root: str) -> dict | None:
     return {"total": float(total), "used": float(total - free), "free": float(free)}
 
 
+def swap_files() -> set[str]:
+    """Archivos de intercambio activos (/swap.img, /swapfile): el equivalente
+    de pagefile.sys. Se leen de /proc/swaps; las particiones no cuentan."""
+    files = set()
+    try:
+        with open("/proc/swaps", encoding="utf-8") as fh:
+            next(fh, None)   # cabecera
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "file":
+                    # /proc/swaps escapa los espacios como \040
+                    files.add(parts[0].replace("\\040", " "))
+    except OSError:
+        pass
+    return files
+
+
 def list_drives() -> list[dict]:
     """Discos que el usuario puede analizar: "/" primero y el resto por ruta."""
     seen_devices: set[str] = set()

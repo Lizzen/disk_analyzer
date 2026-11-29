@@ -69,7 +69,7 @@ def main() -> int:
 
     _preload_qt_dlls()
 
-    from desktop.bridge import AppInfo, Formatter, Settings, ThemeController
+    from desktop.bridge import AppInfo, Formatter, PlatformText, Settings, ThemeController
     from desktop.chat_controller import ChatController
     from desktop.file_model import FileListModel
     from desktop.scan_controller import ScanController
@@ -111,6 +111,8 @@ def main() -> int:
     ctx.setContextProperty("Chat", chat)
     app_info = AppInfo()
     ctx.setContextProperty("AppInfo", app_info)
+    plat = PlatformText()
+    ctx.setContextProperty("Plat", plat)
     engine.load(str(base / "desktop" / "qml" / "Main.qml"))
     if not engine.rootObjects():
         return 1
@@ -164,7 +166,9 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
                 report[pid] = "ok"
             except Exception as exc:  # noqa: BLE001
                 report[pid] = f"{type(exc).__name__}: {exc}"
-        for mod in ("google.genai", "anthropic", "groq", "keyring", "psutil", "win32com.shell"):
+        platform_mods = ("win32com.shell",) if sys.platform == "win32" else (
+            "send2trash", "secretstorage", "keyring.backends.SecretService")
+        for mod in ("google.genai", "anthropic", "groq", "keyring", "psutil", *platform_mods):
             try:
                 __import__(mod)
                 report[mod] = "ok"

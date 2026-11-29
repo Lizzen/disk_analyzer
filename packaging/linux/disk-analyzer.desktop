@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Disk Analyzer
+GenericName=Analizador de disco
+Comment=Mira qué ocupa espacio en el disco y libéralo con ayuda de un asistente de IA
+Exec=DiskAnalyzer
+Icon=disk-analyzer
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disco;espacio;limpieza;duplicados;disk;space;cleanup;
+StartupNotify=true

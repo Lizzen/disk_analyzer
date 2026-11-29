@@ -5,6 +5,12 @@ import pytest
 from core import system_info
 
 
+@pytest.fixture
+def windows_path(monkeypatch):
+    """Prueba la lectura de PowerShell también al ejecutar los tests en Linux."""
+    monkeypatch.setattr(system_info, "_IS_LINUX", False)
+
+
 def _fake_ps(responses, calls=None):
     def run(script, timeout):
         if calls is not None:
@@ -16,7 +22,7 @@ def _fake_ps(responses, calls=None):
     return run
 
 
-def test_disk_health_uses_one_powershell_session(monkeypatch):
+def test_disk_health_uses_one_powershell_session(monkeypatch, windows_path):
     calls = []
     monkeypatch.setattr(system_info, "_run_ps", _fake_ps({
         "Get-PhysicalDisk": {
@@ -36,12 +42,12 @@ def test_disk_health_uses_one_powershell_session(monkeypatch):
     assert d["wear_pct"] is None              # Wear=0 en SSD = dato no disponible
 
 
-def test_disk_health_survives_powershell_failure(monkeypatch):
+def test_disk_health_survives_powershell_failure(monkeypatch, windows_path):
     monkeypatch.setattr(system_info, "_run_ps", lambda script, timeout: None)
     assert system_info.get_disk_health() == {"disks": [], "ok": True}
 
 
-def test_system_info_runs_queries_in_parallel_and_parses(monkeypatch):
+def test_system_info_runs_queries_in_parallel_and_parses(monkeypatch, windows_path):
     def slow_ps(script, timeout):
         time.sleep(0.3)
         return _fake_ps({

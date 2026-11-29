@@ -286,7 +286,7 @@ Item {
                             color: page.th.muted
                             font.pixelSize: 12
                             text: tip.cat ? Fmt.count(tip.cat.files) + " archivos. Pulsa para filtrar la lista"
-                                : page.hoverKey === "_pending" && page.scanned && !page.info.scanning ? "Carpetas de Windows, archivos del sistema y otros usuarios" : ""
+                                : page.hoverKey === "_pending" && page.scanned && !page.info.scanning ? Plat.t.unscanned : ""
                             visible: text !== ""
                         }
                     }

@@ -162,6 +162,7 @@ class DiskScanner:
         # Solo Linux: rutas a no recorrer e inodos con varios enlaces duros ya contados
         self._skip_paths: set[str] = set()
         self._inodes: set[tuple[int, int]] = set()
+        self._swap_files: set[str] = set()
 
     # ── público ────────────────────────────────────────────────────────────────
 
@@ -169,7 +170,9 @@ class DiskScanner:
         t0 = _time.perf_counter()
         log.info("SCAN START  root=%s  workers=%d", root_path, self._max_workers)
         if _IS_LINUX:
+            from core.linux.drives import swap_files
             self._skip_paths = _linux_skip_paths(root_path)
+            self._swap_files = swap_files()
 
         top_folders = self._top_folders(root_path)
         total_top = len(top_folders)
@@ -295,11 +298,14 @@ class DiskScanner:
                         name = entry.name
                         dot = name.rfind(".")
                         ext = name[dot:].lower() if dot > 0 else ""
+                        category = _ext_categoria(ext)
+                        if self._swap_files and entry.path in self._swap_files:
+                            category = "Otros"   # /swap.img: como pagefile.sys, no un .img
                         batch.append({
                             "path": entry.path,
                             "name": name,
                             "size": size,
-                            "category": _ext_categoria(ext),
+                            "category": category,
                             "extension": ext,
                             "is_cache": root_is_cache,
                             "parent_dir": root_path,
@@ -388,6 +394,8 @@ class DiskScanner:
                                 ext = name[dot:].lower() if dot > 0 else ""
 
                                 cat = _ext_categoria(ext)
+                                if self._swap_files and cat == "Instaladores/ISO" and entry.path in self._swap_files:
+                                    cat = "Otros"
                                 is_cache = dir_is_cache
 
                                 batch.append({

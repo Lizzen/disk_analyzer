@@ -124,7 +124,7 @@ Item {
             Section {
                 visible: page.temp.length > 0
                 title: "Temporales y caché de navegadores"
-                note: "Archivos que Windows y los navegadores vuelven a crear cuando los necesitan. Se borran de forma permanente; los que estén en uso se dejan."
+                note: Plat.t.tempNote
                 bytes: Math.max(0, page.info.tempBytes)
                 tint: page.th.cats["Temporales/Cache"]
                 Repeater {

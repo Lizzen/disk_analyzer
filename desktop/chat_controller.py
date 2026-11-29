@@ -354,7 +354,8 @@ class ChatController(QObject):
         cfg.set_keys({name: key.strip()})
         self._status.pop(pid, None)
         self.configChanged.emit()
-        self.toast.emit("Clave guardada en el Administrador de credenciales de Windows" if key.strip()
+        from desktop.platform_text import TEXTS
+        self.toast.emit("Clave guardada en el " + TEXTS["keyStore"] if key.strip()
                         else "Clave eliminada", "ok")
 
     @Slot(str, str)
