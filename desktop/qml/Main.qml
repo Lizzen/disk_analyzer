@@ -207,6 +207,7 @@ ApplicationWindow {
                             }
                             DuplicatesPage {
                                 onRequestTrash: (paths, bytes) => win.confirmTrash(paths, bytes)
+                                onAskAi: (group) => { win.openChat(); Chat.askAboutDuplicates(group); }
                             }
                             CleanupPage {
                                 onRequestTrash: (paths, bytes) => win.confirmTrash(paths, bytes)

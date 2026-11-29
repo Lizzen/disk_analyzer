@@ -240,7 +240,8 @@ def duplicate_groups(duplicates: dict, limit: int = 400) -> list[dict]:
             "count": len(paths),
             "waste": float(size * (len(paths) - 1)),
             "paths": list(paths),
-            "verified": "",   # "", "same" o "different"
+            "verified": "",   # "", "checking", "same", "partial" o "different"
+            "sameSets": [],   # tras comprobar: listas de rutas con contenido idéntico
         })
     groups.sort(key=lambda g: g["waste"], reverse=True)
     return groups[:limit]

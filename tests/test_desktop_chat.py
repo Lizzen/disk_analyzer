@@ -146,3 +146,21 @@ def test_chat_ask_about_file_puts_details_in_question(qapp, monkeypatch):
     chat.askAboutFile({})                          # sin ruta: no hace nada
     assert len(chat.messages) == 2
     chat.shutdown()
+
+
+def test_chat_ask_about_duplicates_lists_paths_and_status(qapp, monkeypatch):
+    fake = FakeProvider(reply="conserva la de Documentos")
+    monkeypatch.setattr(chat_controller, "create_provider", lambda pid: fake)
+    chat = chat_controller.ChatController(_FakeScan())
+    chat.askAboutDuplicates({"name": "video.mp4", "size": 1024.0 * 1024 * 1024, "verified": "same",
+                             "paths": [r"C:\Users\x\Videos\video.mp4", r"C:\Users\x\Downloads\video.mp4"]})
+    assert _wait_until(lambda: not chat.busy)
+    question = chat.messages[0]["text"]
+    assert "2 copias de «video.mp4»" in question
+    assert r"C:\Users\x\Downloads\video.mp4" in question
+    assert "mismo contenido" in question
+    assert "(1,0 GB de más)" in question
+    assert fake.last_messages[-1].content == question
+    chat.askAboutDuplicates({"paths": ["solo-una"]})   # menos de 2 copias: no hace nada
+    assert len(chat.messages) == 2
+    chat.shutdown()

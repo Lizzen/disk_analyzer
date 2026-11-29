@@ -34,6 +34,7 @@ MODEL_ARGS = {
     "ollama": "ollama_model", "lmstudio": "lm_studio_model", "llamacpp": "llamacpp_model",
 }
 CHUNK_FLUSH_S = 0.05
+DUP_PATHS_MAX = 12        # rutas de un grupo de duplicados que van en la pregunta
 
 
 def _current_model(pid: str) -> str:
@@ -190,6 +191,33 @@ class ChatController(QObject):
             lines.append(f"Tipo: {item['category']}")
         if item.get("when"):
             lines.append(f"Fecha: {item['when']}")
+        self._send("\n".join(lines), None)
+
+    @Slot("QVariantMap")
+    def askAboutDuplicates(self, group: dict) -> None:
+        """Pregunta por un grupo de duplicados: rutas, tamaño y si se ha comprobado."""
+        from desktop import fmt
+
+        paths = [str(p) for p in group.get("paths") or []]
+        if len(paths) < 2:
+            return
+        name = group.get("name") or paths[0]
+        size = float(group.get("size") or 0)
+        lines = [f"Tengo {len(paths)} copias de «{name}». ¿Cuál conservo y puedo borrar las demás sin riesgo?", ""]
+        if size:
+            lines.append(f"Tamaño de cada copia: {fmt.size(size)} ({fmt.size(size * (len(paths) - 1))} de más)")
+        status = {
+            "same": "comprobado: todas tienen el mismo contenido",
+            "partial": "comprobado: solo algunas tienen el mismo contenido",
+            "different": "comprobado: el contenido es distinto, no son copias",
+        }.get(str(group.get("verified", "")), "sin comprobar el contenido (solo coinciden nombre y tamaño)")
+        lines.append(f"Contenido: {status}")
+        if group.get("program"):
+            lines.append("Están en carpetas de programas o de datos de aplicaciones.")
+        shown = paths[:DUP_PATHS_MAX]
+        lines += ["", "Rutas:", *(f"- {p}" for p in shown)]
+        if len(paths) > len(shown):
+            lines.append(f"- … y {len(paths) - len(shown)} más")
         self._send("\n".join(lines), None)
 
     def _send(self, text: str, alert_risk: dict | None) -> None:

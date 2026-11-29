@@ -136,6 +136,8 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
                              (comprueba que el ejecutable no ha perdido dependencias)
     DKA_FILE_MENU=<ms>       abre el menú contextual del archivo actual tras <ms>
                              (con DKA_SCREENSHOT guarda también <out>_menu.png)
+    DKA_TEST_DUPS=<carpeta>  crea duplicados falsos ahí, pulsa con el ratón «Comprobar
+                             contenido» e «IA» y escribe <carpeta>/result.json; cierra
     DKA_SCREENSHOT=out.png   guarda una captura y cierra
     DKA_SCREENSHOT_PAGES=0,1 una captura por sección (out_0.png, out_1.png)
     DKA_SCREENSHOT_AFTER=done|<ms>  cuándo capturar (por defecto 2500 ms)
@@ -200,6 +202,8 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
             confirm = root.findChild(QObject, "confirm")
             QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(confirm, "go"))
         QTimer.singleShot(800, run_clean)
+    if env.get("DKA_TEST_DUPS"):
+        _test_duplicates(root, scan, chat, app, env["DKA_TEST_DUPS"])
     if env.get("DKA_FILE_MENU"):
         from PySide6.QtCore import QMetaObject, QObject
 
@@ -247,6 +251,81 @@ def _dev_hooks(engine, scan, theme, app, chat) -> None:
         QTimer.singleShot(1500, check)
     else:
         QTimer.singleShot(int(after), shoot)
+
+
+def _test_duplicates(root, scan, chat, app, folder: str) -> None:
+    """Prueba de punta a punta de la sección Duplicados con clics de ratón reales."""
+    import json
+
+    from PySide6.QtCore import QPointF, Qt, QTimer
+    from PySide6.QtQuick import QQuickItem  # noqa: F401 - registra el conversor de QQuickItem*
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
+
+    from desktop import chat_controller
+    from desktop.analysis import duplicate_groups
+    from desktop.fake_provider import FakeProvider
+
+    chat_controller.create_provider = lambda pid: FakeProvider(delay=0.01)
+    base = Path(folder)
+    paths = []
+    for sub, data in (("a", b"A"), ("b", b"A"), ("c", b"B")):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+        f = base / sub / "informe.pdf"
+        f.write_bytes(data * 4096)
+        paths.append(str(f))
+    scan._duplicates = {("informe.pdf", 4096): paths}            # noqa: SLF001
+    scan._dup_groups = duplicate_groups(scan._duplicates)       # noqa: SLF001
+    scan.resultsChanged.emit()
+    root.setProperty("page", 2)
+    root.resize(1400, 900)   # sin pantalla real la ventana sale pequeña y los botones quedan fuera
+    result: dict = {}
+
+    def items(item):
+        # los delegados de un ListView no cuelgan del árbol de QObject: se recorre el visual
+        yield item
+        for child in item.childItems():
+            yield from items(child)
+
+    def click(text: str) -> bool:
+        for item in items(root.property("contentItem")):
+            if item.property("text") == text and item.isVisible() and item.width() > 0:
+                pos = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+                # eventos a mano: QtTest no va en el ejecutable
+                for kind, buttons in ((QMouseEvent.MouseButtonPress, Qt.LeftButton),
+                                      (QMouseEvent.MouseButtonRelease, Qt.NoButton)):
+                    event = QMouseEvent(kind, pos, pos, Qt.LeftButton, buttons, Qt.NoModifier)
+                    QGuiApplication.sendEvent(root, event)
+                return True
+        return False
+
+    def finish() -> None:
+        group = scan.duplicates[0]
+        result.update(verified=group["verified"], sameSets=group["sameSets"],
+                      chat=[m["text"] for m in chat.messages])
+        (base / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        app.quit()
+
+    # Pasos encadenados: cada uno espera a que el anterior haya terminado
+    steps = [
+        (lambda: True, lambda: result.update(clickedVerify=click("Comprobar contenido"))),
+        (lambda: scan.duplicates[0]["verified"] not in ("", "checking"),
+         lambda: result.update(clickedAi=click("IA"))),
+        (lambda: len(chat.messages) >= 2 and not chat.busy, finish),
+    ]
+    poll = QTimer(app)
+    deadline = QTimer(app)
+
+    def tick() -> None:
+        if steps and steps[0][0]():
+            steps.pop(0)[1]()
+        if not steps:
+            poll.stop()
+
+    poll.timeout.connect(tick)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(lambda: steps and (poll.stop(), finish()))
+    QTimer.singleShot(900, lambda: poll.start(50))
+    deadline.start(15000)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import "labels.js" as L
 Item {
     id: page
     signal requestTrash(var paths, real bytes)
+    signal askAi(var group)
     readonly property var th: Theme.t
     readonly property var info: Scan.info
     readonly property var groups: Scan.duplicates
@@ -33,11 +34,23 @@ Item {
         if (m[path] !== undefined) delete m[path]; else m[path] = size;
         marks = m;
     }
+    // Con "Solo algunas iguales" se marcan las sobrantes de cada conjunto idéntico;
+    // las copias con contenido distinto no se tocan.
     function markExtras(group) {
         var m = Object.assign({}, marks);
-        group.paths.forEach((p, i) => { if (i === 0) delete m[p]; else m[p] = group.size; });
+        var sets = group.verified === "partial" ? group.sameSets : [group.paths];
+        group.paths.forEach(p => delete m[p]);
+        sets.forEach(set => set.forEach((p, i) => { if (i > 0) m[p] = group.size; }));
         marks = m;
         var e = Object.assign({}, expanded); e[group.paths[0]] = true; expanded = e;
+    }
+    function isDistinct(group, path) {
+        return group.verified === "partial" && !group.sameSets.some(set => set.indexOf(path) >= 0);
+    }
+    function isKept(group, path) {
+        if (group.verified === "partial")
+            return group.sameSets.some(set => set[0] === path);
+        return group.paths[0] === path;
     }
     function toggleExpanded(group) {
         var e = Object.assign({}, expanded);
@@ -86,7 +99,6 @@ Item {
                     required property var modelData
                     required property int index
                     readonly property var g: modelData
-                    readonly property int realIndex: page.groups.indexOf(modelData)
                     readonly property bool open: !!page.expanded[g.paths[0]]
                     width: list.width
                     height: col.implicitHeight + 24
@@ -144,7 +156,7 @@ Item {
                                 compact: true
                                 visible: card.g.verified === "" && !card.g.program
                                 text: "Comprobar contenido"
-                                onClicked: Scan.verifyDuplicate(card.realIndex)
+                                onClicked: Scan.verifyDuplicateGroup(card.g.paths)
                             }
                             Button2 {
                                 compact: true
@@ -152,6 +164,13 @@ Item {
                                 text: "Marcar copias sobrantes"
                                 enabled2: card.g.verified !== "different" && card.g.verified !== "checking"
                                 onClicked: page.markExtras(card.g)
+                            }
+                            Button2 {
+                                compact: true
+                                icon: L.ICON.spark
+                                text: "IA"
+                                tip: "Preguntar al asistente por estas copias"
+                                onClicked: page.askAi(card.g)
                             }
                             Text {
                                 Layout.preferredWidth: 90
@@ -183,9 +202,9 @@ Item {
                                     elide: Text.ElideMiddle
                                 }
                                 Text {
-                                    visible: index === 0 && !card.g.program
-                                    text: "se conserva"
-                                    color: page.th.dim
+                                    visible: !card.g.program && (page.isKept(card.g, modelData) || page.isDistinct(card.g, modelData))
+                                    text: page.isDistinct(card.g, modelData) ? "contenido distinto" : "se conserva"
+                                    color: page.isDistinct(card.g, modelData) ? page.th.warn : page.th.dim
                                     font.pixelSize: 11
                                 }
                                 Rectangle {

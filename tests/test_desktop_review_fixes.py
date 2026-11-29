@@ -274,3 +274,37 @@ def test_scan_result_for_chat_has_real_counts(ctl, tmp_path):
     assert ctl.scan_result.file_count == 3
     assert ctl.scan_result.folder_count == 1
     assert ctl.scan_result.categories
+
+
+# ── 3. verificar duplicados desde QML: por rutas, no por índice ──
+
+def test_verify_duplicate_group_by_paths_records_same_sets(ctl, tmp_path):
+    paths = []
+    for name, data in (("x1", b"A"), ("x2", b"A"), ("y1", b"B")):
+        d = tmp_path / name
+        d.mkdir()
+        f = d / "foto.jpg"
+        f.write_bytes(data * 64)
+        paths.append(str(f))
+    other = {"name": "otro.bin", "size": 1.0, "paths": ["o1", "o2"], "verified": "", "sameSets": []}
+    ctl._dup_groups = [other, {"name": "foto.jpg", "size": 64.0, "paths": list(paths),  # noqa: SLF001
+                               "verified": "", "sameSets": []}]
+    ctl.verifyDuplicateGroup(list(paths))
+    assert _wait_until(lambda: ctl.duplicates[1]["verified"] not in ("", "checking"))
+    assert ctl.duplicates[1]["verified"] == "partial"
+    assert ctl.duplicates[1]["sameSets"] == [paths[:2]]
+    assert ctl.duplicates[0]["verified"] == ""          # el otro grupo no se toca
+    ctl.verifyDuplicateGroup(["no", "existe"])          # rutas desconocidas: no hace nada
+
+
+def test_verify_duplicate_group_error_does_not_stay_checking(ctl, tmp_path, monkeypatch):
+    def boom(_paths):
+        raise RuntimeError("disco desconectado")
+
+    monkeypatch.setattr(scan_controller, "group_by_hash", boom)
+    paths = [str(tmp_path / "a.bin"), str(tmp_path / "b.bin")]
+    ctl._dup_groups = [{"name": "a.bin", "size": 1.0, "paths": list(paths),  # noqa: SLF001
+                        "verified": "", "sameSets": []}]
+    ctl.verifyDuplicateGroup(paths)
+    assert ctl.duplicates[0]["verified"] == "checking"
+    assert _wait_until(lambda: ctl.duplicates[0]["verified"] == "")

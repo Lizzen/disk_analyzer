@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 
 // Botón de la interfaz: variantes "ghost" (borde), "primary" (acento) y "danger".
 Rectangle {
@@ -8,6 +9,7 @@ Rectangle {
     property string kind: "ghost"
     property bool enabled2: true
     property bool compact: false
+    property string tip: ""             // texto de ayuda al pasar el ratón
     signal clicked()
     readonly property var th: Theme.t
 
@@ -44,6 +46,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            visible: root.text !== ""
             text: root.text
             color: root.fg
             font.pixelSize: 13
@@ -58,5 +61,8 @@ Rectangle {
         hoverEnabled: true
         cursorShape: root.enabled2 ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: if (root.enabled2) root.clicked()
+        ToolTip.visible: root.tip !== "" && containsMouse
+        ToolTip.delay: 400
+        ToolTip.text: root.tip
     }
 }

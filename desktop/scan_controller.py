@@ -633,10 +633,10 @@ class ScanController(QObject):
             k: kept for k, v in self._duplicates.items()
             if len(kept := [p for p in v if not removed(p)]) > 1
         }
-        verified = {tuple(g["paths"]): g["verified"] for g in self._dup_groups}
+        verified = {tuple(g["paths"]): (g["verified"], g.get("sameSets", [])) for g in self._dup_groups}
         self._dup_groups = duplicate_groups(self._duplicates)
         for g in self._dup_groups:
-            g["verified"] = verified.get(tuple(g["paths"]), "")
+            g["verified"], g["sameSets"] = verified.get(tuple(g["paths"]), ("", []))
         dup_bytes, dup_groups = _duplicate_waste(user_duplicates(self._duplicates))
         usage = disk_usage(self._info["root"]) or {}
         self._update(
@@ -700,20 +700,34 @@ class ScanController(QObject):
 
     @Slot(int)
     def verifyDuplicate(self, index: int) -> None:
-        """Compara el contenido (MD5) de un grupo de posibles duplicados."""
-        if not 0 <= index < len(self._dup_groups):
+        """Compara el contenido (MD5) del grupo de posibles duplicados en `index`."""
+        if 0 <= index < len(self._dup_groups):
+            self.verifyDuplicateGroup(list(self._dup_groups[index]["paths"]))
+
+    @Slot(list)
+    def verifyDuplicateGroup(self, paths: list) -> None:
+        """Compara el contenido (MD5) del grupo con estas rutas.
+
+        QML pasa las rutas y no un índice: el `modelData` de un ListView es una copia
+        y `indexOf` sobre la lista original devolvía -1, así que no se comprobaba nada.
+        """
+        paths = [str(p) for p in paths]
+        group = next((g for g in self._dup_groups if g["paths"] == paths), None)
+        if group is None or group["verified"] == "checking":
             return
-        group, gen = self._dup_groups[index], self._gen
+        gen = self._gen
         group["verified"] = "checking"
+        self._dup_groups = list(self._dup_groups)  # nueva lista: QML relee
         self.resultsChanged.emit()
-        paths = list(group["paths"])
 
         def work():
-            # Tamaño del mayor conjunto de copias idénticas entre sí. Dos parejas
-            # distintas (A1=A2, B1=B2) dan 2, no 4: no son todas iguales.
-            return max((len(g) for g in group_by_hash(paths)), default=0)
+            try:
+                return group_by_hash(paths)
+            except Exception:  # noqa: BLE001
+                log.exception("verify duplicates failed")
+                return None
 
-        def done(identical: int) -> None:
+        def done(same_sets) -> None:
             if gen != self._gen:
                 return
             # Un borrado mientras se calculaba rehace la lista de grupos: se busca el
@@ -721,16 +735,24 @@ class ScanController(QObject):
             current = next((g for g in self._dup_groups if g["paths"] == paths), None)
             if current is None:
                 return
-            if identical == len(paths):
-                current["verified"] = "same"
-            elif identical >= 2:
-                current["verified"] = "partial"
+            if same_sets is None:
+                current["verified"] = ""
+                self.toast.emit("No se pudo comprobar el contenido de esos archivos", "error")
             else:
-                current["verified"] = "different"
-            self._dup_groups = list(self._dup_groups)  # nueva lista: QML relee
+                # Tamaño del mayor conjunto de copias idénticas entre sí. Dos parejas
+                # distintas (A1=A2, B1=B2) dan 2, no 4: no son todas iguales.
+                identical = max((len(g) for g in same_sets), default=0)
+                current["sameSets"] = [list(g) for g in same_sets]
+                if identical == len(paths):
+                    current["verified"] = "same"
+                elif identical >= 2:
+                    current["verified"] = "partial"
+                else:
+                    current["verified"] = "different"
+            self._dup_groups = list(self._dup_groups)
             self.resultsChanged.emit()
 
-        self.run(work, done)
+        self.run(work, done, busy="Comprobando contenido de duplicados…")
 
     # ── limpieza de temporales ───────────────────────────────────────────
 
