@@ -28,6 +28,12 @@ Disk Analyzer 2.0 now also runs on **Linux**. It is the same app, with the same 
   - `--install-desktop` adds the app to the applications menu, with its icon in the Wayland dock.
 - **CI.** The tests run on Windows and Ubuntu on every push. The Linux packages are built on Ubuntu 22.04 for every `v*` tag.
 
+### Changed (Windows and Linux)
+
+- **Switching drives keeps the previous analysis.** Going back to a drive already analyzed shows it instantly, without scanning it again, and you stay in the same section. "Scan again" still rescans it. Analyses are kept until the app closes; one that was still running when you switched is discarded, as before.
+- Cleaning temporary files also updates the other drives already analyzed.
+- Folders: after switching drives the view goes back to the root of the new drive.
+
 ## [2.0.0] — Unreleased (`DEV-UI` branch)
 
 Version 2.0.0 replaces the web interface (React + FastAPI inside pywebview) with a **native Windows desktop app** built with PySide6 and Qt Quick (QML). It has its own window and launcher and does not use a browser or local web server. The changes below are relative to the `DEV` branch (1.1.0).
@@ -121,6 +127,12 @@ Disk Analyzer 2.0 ahora también funciona en **Linux**. Es la misma app, con la 
   - `./build_linux.sh` genera un AppImage y un `.tar.gz`, y `./run.sh` abre la app desde el código.
   - `--install-desktop` la añade al menú de aplicaciones, con su icono en el dock de Wayland.
 - **Integración continua.** Los tests se ejecutan en Windows y Ubuntu en cada push. Los paquetes de Linux se generan en Ubuntu 22.04 con cada etiqueta `v*`.
+
+### Cambiado (Windows y Linux)
+
+- **Al cambiar de unidad se conserva el análisis anterior.** Al volver a una unidad ya analizada se muestra al instante, sin analizarla otra vez, y sigues en la misma sección. «Volver a analizar» la analiza de nuevo. Los análisis se guardan hasta cerrar la app; si cambias mientras uno sigue en curso, ese se descarta, como antes.
+- Vaciar temporales también actualiza las otras unidades ya analizadas.
+- Carpetas: al cambiar de unidad se vuelve a la raíz de la nueva.
 
 ## [2.0.0] — Sin publicar (rama `DEV-UI`)
 

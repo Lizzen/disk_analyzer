@@ -6,6 +6,12 @@ Hilos:
 - Las consultas y acciones lentas van a un ThreadPoolExecutor.
 - Todo lo que toca la interfaz vuelve al hilo principal mediante señales Qt
   (conexión en cola automática), y se descarta si pertenece a un escaneo antiguo.
+
+Cada análisis es una _Session. La que se ve es la actual; al cambiar de unidad,
+la anterior se guarda si ya había terminado y se recupera al volver a ella, sin
+analizar de nuevo. Los trabajos de fondo actualizan su propia sesión, aunque
+para entonces esté guardada; las descartadas (análisis repetido o interrumpido)
+se ignoran.
 """
 
 from __future__ import annotations
@@ -149,6 +155,36 @@ def _risks_for_qml(alerts: list[dict]) -> list[dict]:
     ]
 
 
+class _Session:
+    """Estado de un análisis: el índice y todo lo calculado a partir de él."""
+
+    def __init__(self, root: str = "", store: ScanStore | None = None,
+                 cancel: threading.Event | None = None):
+        self.root = root
+        self.store = store
+        self.cancel = cancel
+        self.info = _empty_info()
+        self.duplicates: dict = {}
+        self.dup_groups: list[dict] = []
+        self.folders: FolderIndex | None = None
+        self.regen: list[dict] = []
+        self.temp: list[dict] = []
+        self.risks: list[dict] = []
+        self.scan_result: ScanResult | None = None
+        self.refresh_seq = 0            # solo vale el recálculo de totales más reciente
+
+    @property
+    def finished(self) -> bool:
+        """Terminado (o detenido) con resultados: se puede guardar para volver a él."""
+        return self.store is not None and self.info["hasResult"] and not self.info["scanning"]
+
+
+def _current(name: str) -> property:
+    """Atributo de la sesión actual (ctl._store equivale a ctl._s.store)."""
+    return property(lambda self: getattr(self._s, name),
+                    lambda self, value: setattr(self._s, name, value))
+
+
 class ScanController(QObject):
     infoChanged = Signal()
     drivesChanged = Signal()
@@ -157,25 +193,27 @@ class ScanController(QObject):
     pathsRemoved = Signal(list)
     toast = Signal(str, str)        # mensaje, tipo ("ok" | "error" | "info")
 
-    _snapshot = Signal(int, object)
+    _snapshot = Signal(object, object)   # sesión, cambios
     _done = Signal(object)
+
+    # Estado de la sesión actual
+    _store = _current("store")
+    _cancel = _current("cancel")
+    _info = _current("info")
+    _duplicates = _current("duplicates")
+    _dup_groups = _current("dup_groups")
+    _folders = _current("folders")
+    _regen = _current("regen")
+    _temp = _current("temp")
+    _risks = _current("risks")
+    _scan_result = _current("scan_result")
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._io = ThreadPoolExecutor(max_workers=3, thread_name_prefix="dka-io")
-        self._gen = 0
-        self._store: ScanStore | None = None
-        self._cancel: threading.Event | None = None
-        self._duplicates: dict = {}
-        self._dup_groups: list[dict] = []
-        self._folders: FolderIndex | None = None
-        self._regen: list[dict] = []
-        self._temp: list[dict] = []
-        self._risks: list[dict] = []
-        self._scan_result: ScanResult | None = None
-        self._info = _empty_info()
+        self._s = _Session()
+        self._saved: dict[str, _Session] = {}    # análisis terminados de otras unidades, por _key(root)
         self._drives: list[dict] = []
-        self._refresh_seq = 0                    # solo vale el recálculo de totales más reciente
         self._busy_seq = 0
         self._busy_jobs: dict[int, str] = {}     # trabajos en curso -> texto de la barra de estado
         self._closing: set[ScanStore] = set()    # índices viejos pendientes de cerrar
@@ -212,9 +250,12 @@ class ScanController(QObject):
 
     def _end_busy(self, token: int) -> None:
         self._busy_jobs.pop(token, None)
-        text = next(reversed(self._busy_jobs.values()), "")
+        text = self._busy_text()
         if text != self._info["busy"]:
             self._update(busy=text)
+
+    def _busy_text(self) -> str:
+        return next(reversed(self._busy_jobs.values()), "")
 
     @Slot(object)
     def _deliver(self, payload) -> None:
@@ -236,8 +277,20 @@ class ScanController(QObject):
                 self._end_busy(token)
 
     def _update(self, **changes) -> None:
-        self._info = {**self._info, **changes}
-        self.infoChanged.emit()
+        self._set_info(self._s, **changes)
+
+    def _set_info(self, s: _Session, **changes) -> None:
+        s.info = {**s.info, **changes}
+        if s is self._s:
+            self.infoChanged.emit()
+
+    def _alive(self, s: _Session) -> bool:
+        """La sesión se ve o está guardada (no se descartó)."""
+        return s is self._s or self._saved.get(_key(s.root)) is s
+
+    def _sessions(self) -> list[_Session]:
+        """Sesiones con índice: la actual y las guardadas."""
+        return [s for s in (self._s, *self._saved.values()) if s.store is not None]
 
     @property
     def store(self) -> ScanStore | None:
@@ -304,28 +357,32 @@ class ScanController(QObject):
 
     @Slot(str)
     def startScan(self, root: str) -> None:
+        """Analiza `root` desde cero (también si ya tenía un análisis guardado)."""
         root = os.path.normpath(os.path.abspath(root))
         if not os.path.isdir(root):
             self.toast.emit(f"No se puede abrir {root}", "error")
             return
-        self._stop_current()
+        key = _key(root)
+        if self._s.store is not None and _key(self._s.root) == key:
+            self._stop_current()            # volver a analizar la misma unidad
+        else:
+            self._leave_current()
+        stale = self._saved.pop(key, None)
+        if stale is not None:
+            self._discard(stale)
 
-        self._gen += 1
-        gen = self._gen
         scan_id = uuid.uuid4().hex
         store = ScanStore(scan_id, root, bulk=True)
         cancel = threading.Event()
         q = _CancellableQueue(cancel)
-        self._store, self._cancel, self._duplicates = store, cancel, {}
-        self._dup_groups, self._regen, self._temp, self._risks = [], [], [], []
-        self._folders, self._scan_result = None, None
-        self.resultsChanged.emit()
-
+        s = _Session(root, store, cancel)
         usage = disk_usage(root) or {"total": 0.0, "used": 0.0, "free": 0.0}
-        self._info = {
-            **_empty_info(), "root": root, "scanning": True,
+        s.info = {
+            **s.info, "root": root, "scanning": True, "busy": self._busy_text(),
             "diskTotal": usage["total"], "diskUsed": usage["used"], "diskFree": usage["free"],
         }
+        self._s = s
+        self.resultsChanged.emit()
         self.infoChanged.emit()
         self.filesInvalidated.emit()
 
@@ -333,7 +390,7 @@ class ScanController(QObject):
             target=self._run_scanner, args=(root, q, cancel, scan_id), daemon=True, name="dka-scanner"
         )
         consumer = threading.Thread(
-            target=self._consume, args=(gen, root, q, cancel, store, scanner), daemon=True, name="dka-consumer"
+            target=self._consume, args=(s, root, q, cancel, store, scanner), daemon=True, name="dka-consumer"
         )
         scanner.start()
         consumer.start()
@@ -351,11 +408,65 @@ class ScanController(QObject):
         if self._cancel is not None and self._info["scanning"]:
             self._cancel.set()
 
+    @Slot(str, result=bool)
+    def openDrive(self, root: str) -> bool:
+        """Muestra la unidad: su análisis de esta sesión si lo hay; si no, la analiza.
+
+        Devuelve True si no hizo falta analizar (ya se veía o se ha recuperado).
+        """
+        root = os.path.normpath(os.path.abspath(root))
+        key = _key(root)
+        if key == _key(self._s.root) and (self._s.info["scanning"] or self._s.info["hasResult"]):
+            return True                     # ya es la que se ve
+        saved = self._saved.pop(key, None)
+        if saved is not None and not os.path.isdir(root):   # desconectada desde que se analizó
+            self._discard(saved)
+            saved = None
+        if saved is None:
+            self.startScan(root)
+            return False
+        self._leave_current()
+        self._s = saved
+        usage = disk_usage(root) or {}      # el espacio libre puede haber cambiado
+        saved.info = {
+            **saved.info, "busy": self._busy_text(),
+            **{f"disk{k.title()}": usage[k] for k in ("total", "used", "free") if k in usage},
+        }
+        self.resultsChanged.emit()
+        self.infoChanged.emit()
+        self.filesInvalidated.emit()
+        self._refresh_temp(saved)
+        return True
+
+    def _refresh_temp(self, s: _Session) -> None:
+        """Vuelve a medir los temporales (cambian aunque el análisis esté guardado)."""
+        def done(temp) -> None:
+            if self._alive(s):
+                s.temp = temp
+                self._set_info(s, tempBytes=float(sum(g["size"] for g in temp)))
+                if s is self._s:
+                    self.resultsChanged.emit()
+
+        self.run(_temp_groups, done)
+
+    def _leave_current(self) -> None:
+        """Antes de mostrar otra unidad: guarda el análisis actual si terminó; si no, lo descarta."""
+        s = self._s
+        if s.finished:
+            self._saved[_key(s.root)] = s
+            self._s = _Session()
+        else:
+            self._stop_current()
+
     def _stop_current(self) -> None:
-        if self._cancel is not None:
-            self._cancel.set()
-        old = self._store
-        self._store = None
+        old, self._s = self._s, _Session()
+        self._discard(old)
+
+    def _discard(self, s: _Session) -> None:
+        """Detiene el análisis y borra su índice en segundo plano."""
+        if s.cancel is not None:
+            s.cancel.set()
+        old, s.store = s.store, None
         if old is not None:
             with self._closing_lock:
                 self._closing.add(old)
@@ -384,16 +495,18 @@ class ScanController(QObject):
         """
         if self._cancel is not None:
             self._cancel.set()
-        store, self._store = self._store, None
+        sessions = [self._s, *self._saved.values()]
+        self._saved = {}
+        stores = [s.store for s in sessions if s.store is not None]
+        for s in sessions:
+            s.store = None
         self._io.shutdown(wait=False, cancel_futures=True)
         with self._closing_lock:
             pending, self._closing = list(self._closing), set()
-        for old in pending:
+        for old in pending + stores:
             self._close_store(old)
-        if store is not None:
-            self._close_store(store)
 
-    def _consume(self, gen, root, q, cancel, store, scanner) -> None:
+    def _consume(self, s, root, q, cancel, store, scanner) -> None:
         cats: dict = defaultdict(lambda: {"files": 0, "bytes": 0})
         folders = FolderIndex(root)
         root_key, root_len = _key(root), len(root)
@@ -404,7 +517,7 @@ class ScanController(QObject):
         done_msg = None
 
         def snapshot(refresh: bool) -> None:
-            self._snapshot.emit(gen, {
+            self._snapshot.emit(s, {
                 "files": files, "bytes": float(total), "cacheBytes": float(cache),
                 "errors": errors, "progress": progress, "current": fmt.short_path(current),
                 "elapsed": time.monotonic() - t0, "categories": _categories_list(cats),
@@ -469,7 +582,7 @@ class ScanController(QObject):
         regen = folders.regenerable()
         if done_msg is None:
             # Cancelado o el escáner terminó sin "done": se conserva lo indexado.
-            self._snapshot.emit(gen, {
+            self._snapshot.emit(s, {
                 "scanning": False, "cancelled": cancel.is_set(), "hasResult": files > 0,
                 "files": files, "bytes": float(total), "cacheBytes": float(cache),
                 "regenBytes": float(sum(r["size"] for r in regen)),
@@ -484,7 +597,7 @@ class ScanController(QObject):
             duplicates = _without_own(done_msg.get("duplicates", {}))
             dup_bytes, dup_groups = _duplicate_waste(user_duplicates(duplicates))
             elapsed = float(done_msg.get("elapsed", time.monotonic() - t0))
-            self._snapshot.emit(gen, {
+            self._snapshot.emit(s, {
                 "scanning": False, "hasResult": True, "progress": 1.0, "current": "",
                 "files": agg["files"], "bytes": float(agg["bytes"]),
                 "cacheBytes": float(agg["cache_bytes"]),
@@ -506,46 +619,51 @@ class ScanController(QObject):
                 file_count=int(agg["files"]), folder_count=len(folders),
             )
             risks = _risks_for_qml(detect_risks(scan_result, store))
-            self._snapshot.emit(gen, {
+            self._snapshot.emit(s, {
                 "insight": _compute_insight(store), "_scan_result": scan_result, "_risks": risks,
             })
             temp = _temp_groups()
-            self._snapshot.emit(gen, {"tempBytes": float(sum(g["size"] for g in temp)), "_temp": temp})
+            self._snapshot.emit(s, {"tempBytes": float(sum(g["size"] for g in temp)), "_temp": temp})
         except StoreClosedError:
             return
 
-    @Slot(int, object)
-    def _apply_snapshot(self, gen: int, data: dict) -> None:
-        if gen != self._gen:
+    @Slot(object, object)
+    def _apply_snapshot(self, s: _Session, data: dict) -> None:
+        # Se aplica aunque la sesión esté guardada: al cambiar de unidad justo al
+        # terminar, los riesgos y temporales aún se están calculando.
+        if not self._alive(s):
             return
         refresh = data.pop("_refresh", False)
         results = False
         if "_duplicates" in data:
-            self._duplicates = data.pop("_duplicates")
-            self._dup_groups = duplicate_groups(self._duplicates)
+            s.duplicates = data.pop("_duplicates")
+            s.dup_groups = duplicate_groups(s.duplicates)
             results = True
         if "_folders" in data:
-            self._folders = data.pop("_folders")
+            s.folders = data.pop("_folders")
             results = True
         if "_regen" in data:
-            self._regen = data.pop("_regen")
+            s.regen = data.pop("_regen")
             results = True
         if "_temp" in data:
-            self._temp = data.pop("_temp")
+            s.temp = data.pop("_temp")
             results = True
         if "_scan_result" in data:
-            self._scan_result = data.pop("_scan_result")
+            s.scan_result = data.pop("_scan_result")
         if "_risks" in data:
-            self._set_risks(data.pop("_risks"), data)
+            self._set_risks(s, data.pop("_risks"), data)
             results = True
-        self._update(**data)
+        self._set_info(s, **data)
+        if s is not self._s:
+            return
         if results:
             self.resultsChanged.emit()
         if refresh:
             self.filesInvalidated.emit()
 
-    def _set_risks(self, risks: list[dict], info: dict) -> None:
-        self._risks = risks
+    @staticmethod
+    def _set_risks(s: _Session, risks: list[dict], info: dict) -> None:
+        s.risks = risks
         info["riskCount"] = len(risks)
         info["riskHigh"] = sum(1 for r in risks if r["severity"] == "high")
 
@@ -569,7 +687,8 @@ class ScanController(QObject):
         if self._info["scanning"]:
             self.toast.emit("Espera a que termine el análisis para borrar archivos", "error")
             return
-        store, gen = self._store, self._gen
+        s = self._s
+        store = s.store
         if store is None or not paths:
             return
 
@@ -594,12 +713,12 @@ class ScanController(QObject):
             return moved, freed, errors
 
         def done(result) -> None:
-            if gen != self._gen:
+            if not self._alive(s):
                 return
             moved, freed, errors = result
             if moved:
                 noun = "elemento" if len(moved) == 1 else "elementos"
-                self._after_removal(moved)
+                self._after_removal(moved, s)
                 where = "eliminados para siempre" if permanent else "en la papelera"
                 if permanent and len(moved) == 1:
                     where = "eliminado para siempre"
@@ -610,8 +729,9 @@ class ScanController(QObject):
 
         self.run(work, done, busy=busy)
 
-    def _after_removal(self, moved: list[tuple[str, int, int]]) -> None:
+    def _after_removal(self, moved: list[tuple[str, int, int]], s: _Session | None = None) -> None:
         """Actualiza totales, carpetas, duplicados, limpieza y riesgos tras borrar."""
+        s = s or self._s
         paths = [p for p, _, _ in moved]
         gone = {_key(p) for p in paths}
 
@@ -626,44 +746,46 @@ class ScanController(QObject):
                     return False
                 k = parent
 
-        if self._folders is not None:
-            self._folders.forget_many(moved)
-            self._regen = self._folders.regenerable()
-        self._duplicates = {
-            k: kept for k, v in self._duplicates.items()
+        if s.folders is not None:
+            s.folders.forget_many(moved)
+            s.regen = s.folders.regenerable()
+        s.duplicates = {
+            k: kept for k, v in s.duplicates.items()
             if len(kept := [p for p in v if not removed(p)]) > 1
         }
-        verified = {tuple(g["paths"]): (g["verified"], g.get("sameSets", [])) for g in self._dup_groups}
-        self._dup_groups = duplicate_groups(self._duplicates)
-        for g in self._dup_groups:
+        verified = {tuple(g["paths"]): (g["verified"], g.get("sameSets", [])) for g in s.dup_groups}
+        s.dup_groups = duplicate_groups(s.duplicates)
+        for g in s.dup_groups:
             g["verified"], g["sameSets"] = verified.get(tuple(g["paths"]), ("", []))
-        dup_bytes, dup_groups = _duplicate_waste(user_duplicates(self._duplicates))
-        usage = disk_usage(self._info["root"]) or {}
-        self._update(
-            dupBytes=dup_bytes, dupGroups=dup_groups,
-            regenBytes=float(sum(r["size"] for r in self._regen)),
-            diskUsed=usage.get("used", self._info["diskUsed"]),
-            diskFree=usage.get("free", self._info["diskFree"]),
+        dup_bytes, dup_groups = _duplicate_waste(user_duplicates(s.duplicates))
+        usage = disk_usage(s.info["root"]) or {}
+        self._set_info(
+            s, dupBytes=dup_bytes, dupGroups=dup_groups,
+            regenBytes=float(sum(r["size"] for r in s.regen)),
+            diskUsed=usage.get("used", s.info["diskUsed"]),
+            diskFree=usage.get("free", s.info["diskFree"]),
         )
-        self.pathsRemoved.emit(paths)
-        self.filesInvalidated.emit()
-        self.resultsChanged.emit()
+        if s is self._s:
+            self.pathsRemoved.emit(paths)
+            self.filesInvalidated.emit()
+            self.resultsChanged.emit()
         self.refreshDrives()
-        self._refresh_totals()
+        self._refresh_totals(s)
 
-    def _refresh_totals(self) -> None:
+    def _refresh_totals(self, s: _Session | None = None) -> None:
         """Recalcula en segundo plano totales, sugerencia y riesgos desde el índice."""
-        store, gen, scan = self._store, self._gen, self._scan_result
+        s = s or self._s
+        store, scan = s.store, s.scan_result
         if store is None:
             return
         # Con dos borrados seguidos, un recálculo viejo puede terminar después
         # del nuevo: solo se aplica el último pedido.
-        self._refresh_seq += 1
-        seq = self._refresh_seq
+        s.refresh_seq += 1
+        seq = s.refresh_seq
         # Se copian aquí (hilo principal): el trabajo de fondo no toca estado compartido
-        dups = user_duplicates(self._duplicates)
-        nodes = self._folders.folder_nodes(CONTEXT_FOLDER_MIN) if self._folders else {}
-        folder_count = len(self._folders) if self._folders else 0
+        dups = user_duplicates(s.duplicates)
+        nodes = s.folders.folder_nodes(CONTEXT_FOLDER_MIN) if s.folders else {}
+        folder_count = len(s.folders) if s.folders else 0
 
         def work():
             agg = store.aggregate()
@@ -681,7 +803,7 @@ class ScanController(QObject):
             return agg, insight, risks
 
         def done(result) -> None:
-            if gen != self._gen or seq != self._refresh_seq:
+            if not self._alive(s) or seq != s.refresh_seq:
                 return
             agg, insight, risks = result
             changes = {
@@ -690,9 +812,10 @@ class ScanController(QObject):
                 "categories": _categories_list(agg["categories"]), "insight": insight,
             }
             if risks is not None:
-                self._set_risks(risks, changes)
-                self.resultsChanged.emit()
-            self._update(**changes)
+                self._set_risks(s, risks, changes)
+                if s is self._s:
+                    self.resultsChanged.emit()
+            self._set_info(s, **changes)
 
         self.run(work, done)
 
@@ -712,12 +835,12 @@ class ScanController(QObject):
         y `indexOf` sobre la lista original devolvía -1, así que no se comprobaba nada.
         """
         paths = [str(p) for p in paths]
-        group = next((g for g in self._dup_groups if g["paths"] == paths), None)
+        s = self._s
+        group = next((g for g in s.dup_groups if g["paths"] == paths), None)
         if group is None or group["verified"] == "checking":
             return
-        gen = self._gen
         group["verified"] = "checking"
-        self._dup_groups = list(self._dup_groups)  # nueva lista: QML relee
+        s.dup_groups = list(s.dup_groups)  # nueva lista: QML relee
         self.resultsChanged.emit()
 
         def work():
@@ -728,11 +851,11 @@ class ScanController(QObject):
                 return None
 
         def done(same_sets) -> None:
-            if gen != self._gen:
+            if not self._alive(s):
                 return
             # Un borrado mientras se calculaba rehace la lista de grupos: se busca el
             # grupo actual con las mismas rutas (si ya no existe, no hay nada que marcar).
-            current = next((g for g in self._dup_groups if g["paths"] == paths), None)
+            current = next((g for g in s.dup_groups if g["paths"] == paths), None)
             if current is None:
                 return
             if same_sets is None:
@@ -749,8 +872,9 @@ class ScanController(QObject):
                     current["verified"] = "partial"
                 else:
                     current["verified"] = "different"
-            self._dup_groups = list(self._dup_groups)
-            self.resultsChanged.emit()
+            s.dup_groups = list(s.dup_groups)
+            if s is self._s:
+                self.resultsChanged.emit()
 
         self.run(work, done, busy="Comprobando contenido de duplicados…")
 
@@ -763,7 +887,10 @@ class ScanController(QObject):
         targets = [os.path.normpath(r) for r in roots if os.path.normcase(os.path.normpath(r)) in known]
         if not targets:
             return
-        store, gen = self._store, self._gen
+        # Los temporales pueden estar en cualquier unidad analizada (p. ej. /tmp en
+        # / y la caché del navegador en /home): se quitan de todos los índices.
+        sessions = self._sessions()
+        stores = [s.store for s in sessions]
 
         def work():
             deleted, freed, failed = [], 0, 0
@@ -772,11 +899,12 @@ class ScanController(QObject):
                 deleted += result["deleted"]
                 freed += result["freed"]
                 failed += result["failed"]
-            if store is not None and deleted:
-                try:
-                    store.remove_files(path for path, _ in deleted)
-                except StoreClosedError:
-                    pass
+            if deleted:
+                for store in stores:
+                    try:
+                        store.remove_files(path for path, _ in deleted)
+                    except StoreClosedError:     # análisis descartado entretanto
+                        pass
             temp = _temp_groups()
             cleaned = {os.path.normcase(t) for t in targets}
             blocked = sorted({
@@ -786,15 +914,15 @@ class ScanController(QObject):
             return deleted, freed, failed, blocked, temp
 
         def done(result) -> None:
-            if gen != self._gen:
-                return
             deleted, freed, failed, blocked, temp = result
-            self._temp = temp
-            self._update(tempBytes=float(sum(g["size"] for g in temp)))
-            if deleted:
-                self._after_removal([(path, size, 1) for path, size in deleted])
-            else:
-                self.resultsChanged.emit()
+            touched = [s for s in sessions if self._alive(s)]
+            for s in touched + ([] if self._s in touched else [self._s]):
+                s.temp = temp
+                self._set_info(s, tempBytes=float(sum(g["size"] for g in temp)))
+                if deleted and s in touched:
+                    self._after_removal([(path, size, 1) for path, size in deleted], s)
+                elif s is self._s:
+                    self.resultsChanged.emit()
             msg = f"{fmt.size(freed)} liberados ({fmt.count(len(deleted))} archivos)"
             if failed:
                 msg += f". {fmt.count(failed)} estaban en uso y se han dejado"

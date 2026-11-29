@@ -52,20 +52,22 @@ ApplicationWindow {
         if (i === pFiles) Qt.callLater(filesPage.focusList);
     }
 
-    function scanDrive(root) {
+    // Muestra la unidad con el análisis de esta sesión si ya lo tiene (rescan: analiza de nuevo)
+    function scanDrive(root, rescan) {
         drive = root;
         Prefs.set("drive", root);
         Files.setCategory("");
         Files.setOldOnly(false);
         Files.setParentPath("");
         Files.clearMarks();
-        Scan.startScan(root);
+        if (rescan) Scan.startScan(root);
+        else if (Scan.openDrive(root)) return;   // análisis recuperado: se sigue en la misma sección
         navigate(pFiles);
     }
 
     function scanButton() {
         if (Scan.info.scanning) Scan.cancelScan();
-        else if (driveInfo) scanDrive(driveInfo.root);
+        else if (driveInfo) scanDrive(driveInfo.root, true);
     }
 
     function showFilesIn(path) {
@@ -154,8 +156,8 @@ ApplicationWindow {
                 drive: win.driveInfo ? win.driveInfo.root : ""
                 driveLabel: win.driveInfo ? win.driveInfo.label : ""
                 onDriveClicked: (root) => {
-                    if (Scan.info.scanning && Scan.info.root === root) return;
-                    win.scanDrive(root);
+                    if (Scan.info.root === root && (Scan.info.scanning || Scan.info.hasResult)) return;
+                    win.scanDrive(root, false);
                 }
                 onScanClicked: win.scanButton()
             }

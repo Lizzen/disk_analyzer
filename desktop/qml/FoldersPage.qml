@@ -21,8 +21,9 @@ Item {
     Connections {
         target: Scan
         function onResultsChanged() { page.rev++; }
-        function onInfoChanged() { if (page.current !== "" && !page.current.startsWith(page.root)) page.current = ""; }
     }
+    // Otra unidad: se vuelve a su raíz (comparar prefijos no basta: en Linux todo empieza por "/")
+    onRootChanged: current = ""
 
     function enter(path) { current = path; list.currentIndex = 0; list.forceActiveFocus(); }
     function up() {
